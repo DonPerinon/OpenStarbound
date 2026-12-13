@@ -270,3 +270,26 @@ It is used for the beam shown when wiring, placing, and highlighting with beam-t
 #### `void` npc.setFavoriteColor(`Color` color)
 
 Sets the npc's favorite color. **color** can have an optional fourth value for transparency.
+
+---
+
+#### `void` npc.setDamageBar(`String` damageBarType)
+
+*sb2 fork.* Sets which health bar clients show for this npc, like `monster.setDamageBar`. **damageBarType** is `"Default"` (bar only when targeted, vanilla), `"None"` or `"Special"` (the boss bar at the bottom of the screen, `/interface.config:specialDamageBar`, labelled with the npc's name). Names are case-insensitive; an unknown name throws.
+
+The value is stored in the npc's `damageBar` status property, so it is networked and saved without any protocol or save format change, and can also be set up front in the npc config:
+
+```json
+"statusControllerSettings" : { "statusProperties" : { "damageBar" : "Special" } }
+```
+
+or from any script with `status.setStatusProperty("damageBar", "Special")`. `"Default"` removes the property. Npcs without the property behave exactly as in vanilla.
+
+Monsters already have `monster.setDamageBar`, so every monster (boss or not) can show the special bar.
+
+---
+
+#### `String` npc.damageBar()
+
+*sb2 fork.* Returns the npc's current damage bar type: `"Default"`, `"None"` or `"Special"`.
+

@@ -15,6 +15,7 @@
 #include "StarWorldRenderData.hpp"
 #include "StarWarping.hpp"
 #include "StarRpcPromise.hpp"
+#include "StarEntityDeathEvent.hpp"
 
 namespace Star {
 
@@ -365,6 +366,9 @@ private:
   // Queues pending (step based) updates to the given player
   void queueUpdatePackets(ConnectionId clientId, bool sendRemoteUpdates);
   void updateDamage(float dt);
+  // sb2 fork (F12): queue / deliver entityDeath(event) to world script contexts.
+  void queueEntityDeath(EntityPtr const& entity);
+  void dispatchEntityDeaths();
 
   void updateDamagedBlocks(float dt);
 
@@ -419,6 +423,8 @@ private:
   LuaRootPtr m_luaRoot;
 
   StringMap<ScriptComponentPtr> m_scriptContexts;
+  EntityKillTracker m_killTracker;
+  List<Json> m_pendingEntityDeaths;
 
   WorldGeometry m_geometry;
   double m_currentTime;

@@ -79,6 +79,7 @@ SET (star_game_tests_SOURCES
       tile_array_test.cpp
       world_geometry_test.cpp
       universe_connection_test.cpp
+      sb2_entity_death_test.cpp
       weather_domain_test.cpp
       weather_test.cpp
     )
