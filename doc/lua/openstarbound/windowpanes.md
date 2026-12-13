@@ -65,3 +65,34 @@ The drawables are in portrait pixels, like the `head` portrait they replace, wit
 Clear either with `nil`. They are not saved, so set them again whenever the script starts.
 The images have to exist on the other players' games, so stick to vanilla assets unless they have your mod.
 A list with more than 32 drawables, or one that cannot be read, raises an error.
+
+---
+
+## Options Menu Buttons
+
+A mod can add a button to the options menu that opens its own script pane, without engine changes.
+The options menu config `/interface/optionsmenu/optionsmenu.config` has a `"scriptPaneButtons"` object that maps a callback name to the config path of a pane.
+The engine registers each callback before it builds the menu, so a button in `paneLayout` whose `callback` (or name) is that key opens the pane as a modal window.
+
+```json
+{
+  "scriptPaneButtons" : { "myLanguage" : "/interface/mymod/language.config" },
+  "paneLayout" : {
+    "myLanguage" : {
+      "type" : "button",
+      "position" : [140, 48],
+      "caption" : "Language",
+      "base" : "/interface/optionsmenu/tricontrolsbutton.png",
+      "hover" : "/interface/optionsmenu/tricontrolsbuttonhover.png"
+    }
+  }
+}
+```
+
+The pane config is the same as for the Mod Binds pane (`/interface/opensb/bindings/bindings.config`): `"gui"`, `"scripts"`, `"scriptWidgetCallbacks"`, `"scriptDelta"`.
+Its script has `root`, `sb`, `input`, `pane`, `widget` and `config` (no `player`: the options menu also opens on the title screen), so it can store settings with `root.setConfiguration`.
+The pane is created the first time its button is pressed and then reused; if its config cannot be loaded, an error is logged and nothing opens.
+An entry whose value is not a string is logged and ignored.
+
+The key only exists on engines that support it (the engine's own assets add an empty `"scriptPaneButtons" : {}`), so a mod that also runs on other engines should add the button only when the key is present, for example from a `postLoad` script.
+On an engine without it, a button with an unknown callback stops the options menu from loading.
