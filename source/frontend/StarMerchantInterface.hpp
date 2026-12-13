@@ -2,6 +2,8 @@
 
 #include "StarWorldClient.hpp"
 #include "StarPane.hpp"
+#include "StarItem.hpp"
+#include "StarJson.hpp"
 
 namespace Star {
 
@@ -15,6 +17,66 @@ STAR_CLASS(LabelWidget);
 STAR_CLASS(TabSetWidget);
 
 STAR_CLASS(MerchantPane);
+
+// Pure price math of the merchant window, kept free of widgets so it can be
+// unit tested (source/test/merchant_price_test.cpp).
+//
+// Interact config fields (all optional, see doc/lua/openstarbound/merchant.md):
+//   items[].price        base buy price of the entry, multiplied by buyFactor (vanilla)
+//   items[].priceReason  text appended to the entry's tooltip description (OpenStarbound)
+//   sellPrices           { "<itemName>": <int> } final sell price per unit, sellFactor
+//                        is not applied (OpenStarbound)
+// Without the OpenStarbound fields every function returns the vanilla result.
+namespace MerchantPricing {
+  // Buy price of one items[] entry (the whole entry stack), vanilla formula:
+  // ceil(itemConfig.price (default: defaultPrice) * buyFactor).
+  inline unsigned buyPrice(Json const& itemConfig, uint64_t defaultPrice, float buyFactor) {
+    return ceil(itemConfig.getInt("price", defaultPrice) * buyFactor);
+  }
+
+  inline unsigned buyPrice(Json const& itemConfig, ItemConstPtr const& item, float buyFactor) {
+    return buyPrice(itemConfig, item->price(), buyFactor);
+  }
+
+  // Per-unit sell price override for itemName, if sellPrices holds a valid one.
+  // Non-object sellPrices, missing keys and non-numeric values yield nothing;
+  // negative values are clamped to 0.
+  inline Maybe<int64_t> sellPriceOverride(Json const& sellPrices, String const& itemName) {
+    if (!sellPrices.isType(Json::Type::Object))
+      return {};
+    auto value = sellPrices.get(itemName, Json());
+    if (!value.canConvert(Json::Type::Int))
+      return {};
+    return max<int64_t>(0, value.toInt());
+  }
+
+  // Sell value of a stack: count * sellPrices[itemName] when an override exists,
+  // otherwise the vanilla round(defaultStackPrice * sellFactor).
+  inline int64_t sellPrice(Json const& sellPrices, String const& itemName, uint64_t count, uint64_t defaultStackPrice, float sellFactor) {
+    if (auto unitPrice = sellPriceOverride(sellPrices, itemName))
+      return *unitPrice * (int64_t)count;
+    return (int64_t)round(defaultStackPrice * sellFactor);
+  }
+
+  inline int64_t sellPrice(Json const& sellPrices, ItemConstPtr const& item, float sellFactor) {
+    return sellPrice(sellPrices, item->name(), item->count(), item->price(), sellFactor);
+  }
+
+  // items[].priceReason, if present and a non-empty string.
+  inline Maybe<String> priceReason(Json const& itemConfig) {
+    auto reason = itemConfig.get("priceReason", Json());
+    if (!reason.isType(Json::Type::String) || reason.toString().empty())
+      return {};
+    return reason.toString();
+  }
+
+  // Tooltip description with the price reason on its own line(s) below it.
+  inline String describeWithReason(String const& description, String const& reason) {
+    if (description.empty())
+      return reason;
+    return description + "\n" + reason;
+  }
+}
 
 class MerchantPane : public Pane {
 public:
@@ -62,6 +124,7 @@ private:
   float m_buyFactor;
   int m_buyTotal;
   float m_sellFactor;
+  Json m_sellPrices;
   int m_sellTotal;
 
   TabSetWidgetPtr m_tabSet;

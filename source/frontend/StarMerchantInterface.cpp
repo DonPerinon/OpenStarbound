@@ -36,6 +36,18 @@ MerchantPane::MerchantPane(
   m_buyFactor = m_settings.getFloat("buyFactor", assets->json("/merchant.config:defaultBuyFactor").toFloat());
   m_sellFactor = m_settings.getFloat("sellFactor", assets->json("/merchant.config:defaultSellFactor").toFloat());
 
+  // OpenStarbound: optional per-item sell prices, { "<itemName>": <int> }.
+  m_sellPrices = m_settings.get("sellPrices", Json());
+  if (m_sellPrices && !m_sellPrices.isType(Json::Type::Object)) {
+    Logger::warn("MerchantPane: 'sellPrices' must be an object of item name to price, ignoring it");
+    m_sellPrices = Json();
+  } else if (m_sellPrices) {
+    for (auto const& entry : m_sellPrices.iterateObject()) {
+      if (!entry.second.canConvert(Json::Type::Int))
+        Logger::warn("MerchantPane: 'sellPrices.{}' is not a number, using the default sell price", entry.first);
+    }
+  }
+
   m_itemBag = make_shared<ItemBag>(m_settings.getUInt("sellContainerSize"));
 
   m_maxBuyCount = m_settings.getUInt("maxSpinCount", assets->json("/interface/windowconfig/crafting.config:default").getUInt("maxSpinCount", 1000));
@@ -130,7 +142,15 @@ PanePtr MerchantPane::createTooltip(Vec2I const& screenPosition) {
       auto entry = m_itemGuiList->itemAt(i);
       if (entry->getChildAt(screenPosition)) {
         auto itemConfig = m_itemList.get(i);
-        ItemPtr item = Root::singleton().itemDatabase()->itemShared(ItemDescriptor(itemConfig.get("item")));
+        ItemDescriptor descriptor(itemConfig.get("item"));
+        auto itemDatabase = Root::singleton().itemDatabase();
+        ItemPtr item = itemDatabase->itemShared(descriptor);
+        // OpenStarbound: items[].priceReason is shown below the description. Only the
+        // tooltip copy carries it; the item that is bought is unchanged.
+        if (auto reason = MerchantPricing::priceReason(itemConfig)) {
+          auto description = MerchantPricing::describeWithReason(item->description(), *reason);
+          item = itemDatabase->itemShared(descriptor.applyParameters(JsonObject{{"description", description}}));
+        }
         return ItemTooltipBuilder::buildItemTooltip(item, m_player);
       }
     }
@@ -244,7 +264,7 @@ void MerchantPane::setupWidget(WidgetPtr const& widget, Json const& itemConfig) 
   auto itemName = widget->fetchChild<LabelWidget>("itemName");
   itemName->setText(name);
 
-  unsigned price = ceil(itemConfig.getInt("price", item->price()) * m_buyFactor);
+  unsigned price = MerchantPricing::buyPrice(itemConfig, item, m_buyFactor);
   widget->setLabel("priceLabel", toString(price));
   widget->setData(price);
 
@@ -334,7 +354,7 @@ void MerchantPane::updateSellTotal() {
   m_sellTotal = 0;
   for (auto item : m_itemBag->items()) {
     if (item)
-      m_sellTotal += round(item->price() * m_sellFactor);
+      m_sellTotal += MerchantPricing::sellPrice(m_sellPrices, item, m_sellFactor);
   }
   m_sellTotalLabel->setText(toString(m_sellTotal));
   if (m_sellTotal > 0)
