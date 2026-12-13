@@ -100,7 +100,19 @@ LuaCallbacks LuaBindings::makeUniverseServerCallbacks(UniverseServer* universe) 
   callbacks.registerCallback("sendUniverseMessage", [universe](ConnectionId const& connection, String const& message, LuaVariadic<Json> args) -> RpcPromise<Json> {
     return universe->sendUniverseMessage(connection,message,JsonArray::from(std::move(args)));
   });
-  
+
+  // Fire-and-forget messages to OpenStarbound clients, delivered to their universe
+  // client script contexts and to the main player's message handlers.
+  callbacks.registerCallback("broadcast", [universe](String const& message, LuaVariadic<Json> args) -> size_t {
+    return universe->broadcastUniverseMessage(message, JsonArray::from(std::move(args)));
+  });
+  callbacks.registerCallback("sendToClient", [universe](ConnectionId clientId, String const& message, LuaVariadic<Json> args) -> bool {
+    return universe->sendUniverseMessageToClient(clientId, message, JsonArray::from(std::move(args)));
+  });
+  callbacks.registerCallback("clientSupportsBroadcast", [universe](ConnectionId clientId) -> bool {
+    return universe->clientSupportsUniverseBroadcast(clientId);
+  });
+
   callbacks.registerCallback("connectionId", [universe]() {
     return ServerConnectionId;
   });

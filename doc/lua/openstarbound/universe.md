@@ -118,6 +118,67 @@ Sends a raw network packet to the specified client. See `world.sendPacket` for d
 
 ---
 
+#### `unsigned` universe.broadcast(`String` messageName, [`Json` args ...])
+
+Sends a fire-and-forget message to every connected OpenStarbound client and returns the number of clients it was sent to.
+There is no reply and no promise; use `universe.sendUniverseMessage` when you need an answer.
+
+On each client the message is delivered to:
+
+1. the universe client script contexts (`/client.config` `universeScriptContexts`), right away; the first context with a
+   `message.setHandler(messageName, ...)` handler handles it, like any universe message;
+2. the main player's message handlers, as soon as the player is in a world (immediately when it already is; broadcasts that
+   arrive during a warp are queued, at most 256, the oldest is dropped with a logged error). The player tries, in order,
+   its held items, status effects, companions, deployment scripts, techs, quests and generic player script contexts
+   (`/player.config` `genericScriptContexts`); the first `message.setHandler(messageName, ...)` handler that exists handles it.
+   Handlers see `isLocal == false`. The built-in player messages (`warp`, `queueRadioMessage`, `playCinematic`, ...) also
+   apply, so prefix your message names (for example `mymod_priceUpdate`).
+
+Both deliveries happen; a mod normally registers its handler in only one of them.
+
+Restrictions:
+
+* Only clients with OpenStarbound protocol 18 or newer receive broadcasts (see `universe.clientSupportsBroadcast`). Vanilla
+  clients are skipped, so they never get an unknown packet; mirror the state another way for them if needed.
+* `messageName` must not be empty and the serialized name plus args must fit in `broadcastMaxBytes` from
+  `/universe_server.config` (default 65536 bytes). Oversized or nameless messages are not sent: an error is logged and the
+  call returns `0`.
+
+Available in every context that has the server `universe` table (universe server script contexts, server world scripts,
+the command processor).
+
+---
+
+#### `bool` universe.sendToClient(`ConnectionId` clientId, `String` messageName, [`Json` args ...])
+
+Like `universe.broadcast`, but for one client. Returns `true` if the message was sent. Returns `false` and logs the
+reason if the client does not exist, does not support broadcasts (vanilla), or the message is empty or oversized.
+
+---
+
+#### `bool` universe.clientSupportsBroadcast(`ConnectionId` clientId)
+
+Returns whether the client can receive `universe.broadcast` / `universe.sendToClient` messages (OpenStarbound protocol 18
+or newer). Returns `false` for vanilla clients and unknown client ids.
+
+```lua
+-- universe server script context (/universe_server.config "scriptContexts")
+function update()
+  if pricesChanged() then
+    universe.broadcast("mymod_prices", { version = 1, prices = currentPrices() })
+  end
+end
+
+-- generic player script context (/player.config "genericScriptContexts"), runs on the client
+function init()
+  message.setHandler("mymod_prices", function(_, isLocal, payload)
+    sb.logInfo("prices from server: %s", sb.printJson(payload))
+  end)
+end
+```
+
+---
+
 #### `String` universe.clientWorld(`ConnectionId` clientId)
 
 Returns the world ID for the world that the client currently occupies.

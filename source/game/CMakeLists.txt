@@ -153,6 +153,7 @@ SET (star_game_HEADERS
     StarToolUser.hpp
     StarTreasure.hpp
     StarUniverseClient.hpp
+    StarUniverseBroadcast.hpp
     StarUniverseConnection.hpp
     StarUniverseServer.hpp
     StarUniverseSettings.hpp
@@ -426,6 +427,7 @@ SET (star_game_SOURCES
     StarToolUser.cpp
     StarTreasure.cpp
     StarUniverseClient.cpp
+    StarUniverseBroadcast.cpp
     StarUniverseConnection.cpp
     StarUniverseServer.cpp
     StarUniverseSettings.cpp
