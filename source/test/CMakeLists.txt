@@ -6,6 +6,12 @@ INCLUDE_DIRECTORIES (
     ${STAR_GAME_INCLUDES}
   )
 
+# merchant_price_test.cpp includes the header-only MerchantPricing functions from
+# the frontend; the GUI include variables are not set yet at this point, so the
+# directories are listed directly (headers only, nothing GUI is linked).
+SET_SOURCE_FILES_PROPERTIES (merchant_price_test.cpp PROPERTIES INCLUDE_DIRECTORIES
+    "${PROJECT_SOURCE_DIR}/application;${PROJECT_SOURCE_DIR}/rendering;${PROJECT_SOURCE_DIR}/windowing;${PROJECT_SOURCE_DIR}/frontend")
+
 # Add top-level test directory so  gtest-all.cc can find its own include file
 INCLUDE_DIRECTORIES (.)
 
@@ -71,6 +77,7 @@ SET (star_game_tests_SOURCES
       assets_test.cpp
       function_test.cpp
       item_test.cpp
+      merchant_price_test.cpp
       mod_storage_test.cpp
       root_test.cpp
       server_test.cpp
