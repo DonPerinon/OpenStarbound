@@ -11,6 +11,7 @@
 #include "StarBindingsMenu.hpp"
 #include "StarGraphicsMenu.hpp"
 #include "StarHumanoid.hpp"
+#include "StarLogging.hpp"
 
 namespace Star {
 
@@ -71,6 +72,20 @@ OptionsMenu::OptionsMenu(PaneManager* manager, UniverseClientPtr client)
     });
 
   Json config = assets->json("/interface/optionsmenu/optionsmenu.config");
+
+  // Mods can add a button to the options menu that opens their own script pane:
+  // "scriptPaneButtons" maps the button's callback name to the pane's config path.
+  // The pane is created when the button is first pressed.
+  for (auto const& entry : config.getObject("scriptPaneButtons", JsonObject())) {
+    if (!entry.second.isType(Json::Type::String)) {
+      Logger::error("OptionsMenu: scriptPaneButtons entry '{}' is not a pane config path, ignored", entry.first);
+      continue;
+    }
+    String paneConfig = entry.second.toString();
+    reader.registerCallback(entry.first, [=](Widget*) {
+        displayScriptPane(paneConfig);
+      });
+  }
 
   reader.construct(config.get("paneLayout"), this);
 
@@ -216,6 +231,21 @@ void OptionsMenu::displayModBindings() {
 
 void OptionsMenu::displayGraphics() {
   m_paneManager->displayPane(PaneLayer::ModalWindow, m_graphicsMenu);
+}
+
+void OptionsMenu::displayScriptPane(String const& configPath) {
+  PanePtr pane = m_scriptPanes.value(configPath);
+  if (!pane) {
+    try {
+      // Same Lua environment as the Mod Binds pane: root, sb, input, pane, widget, config.
+      pane = make_shared<BindingsMenu>(Json(configPath));
+    } catch (std::exception const& e) {
+      Logger::error("OptionsMenu: cannot open script pane '{}': {}", configPath, outputException(e, false));
+      return;
+    }
+    m_scriptPanes[configPath] = pane;
+  }
+  m_paneManager->displayPane(PaneLayer::ModalWindow, pane);
 }
 
 }
