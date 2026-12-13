@@ -4,6 +4,11 @@ The `player` table now contains bindings which contains functions to save/load, 
 
 ---
 
+Player message handlers (`message.setHandler`) on the client also receive server broadcasts sent with
+`universe.broadcast` / `universe.sendToClient` (see `universe.md`), with `isLocal == false`.
+
+---
+
 #### `Json` player.save()
 
 Serializes the player to Json the same way Starbound does for disk storage and returns it.
