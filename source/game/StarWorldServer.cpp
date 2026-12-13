@@ -23,6 +23,8 @@
 #include "StarFallingBlocksAgent.hpp"
 #include "StarWarpTargetEntity.hpp"
 #include "StarUniverseSettings.hpp"
+#include "StarMonster.hpp"
+#include "StarNpc.hpp"
 #include "StarUniverseServer.hpp"
 #include "StarUniverseServerLuaBindings.hpp"
 #include "StarCelestialLuaBindings.hpp"
@@ -1068,6 +1070,7 @@ void WorldServer::update(float dt) {
 
   for (EntityId entityId : toRemove)
     removeEntity(entityId, true);
+  dispatchEntityDeaths();
 
   for (auto const& uuid : m_entityMessagePromises.keys()) {
     if (auto clientInfo = m_clientInfo.value(m_entityMessagePromises[uuid].first)) {
@@ -2451,8 +2454,13 @@ void WorldServer::queueUpdatePackets(ConnectionId clientId, bool sendRemoteUpdat
 void WorldServer::updateDamage(float dt) {
   m_damageManager->update(dt);
 
-  // Do nothing with damage notifications at the moment.
-  m_damageManager->pullPendingNotifications();
+  // sb2 fork (F12): remember who hit monsters/NPCs for entityDeath events.
+  for (auto const& notification : m_damageManager->pullPendingNotifications()) {
+    if (auto target = m_entityMap->entity(notification.targetEntityId)) {
+      if (entityDeathReported(target->entityType()))
+        m_killTracker.record(notification);
+    }
+  }
 
   for (auto const& remoteHitRequest : m_damageManager->pullRemoteHitRequests())
     m_clientInfo.get(remoteHitRequest.destinationConnection())
@@ -2630,6 +2638,10 @@ void WorldServer::removeEntity(EntityId entityId, bool andDie) {
   if (auto tileEntity = as<TileEntity>(entity))
     updateTileEntityTiles(tileEntity, true);
 
+  if (andDie && entityDeathReported(entity->entityType()))
+    queueEntityDeath(entity);
+  m_killTracker.forget(entityId);
+
   if (andDie)
     entity->destroy(nullptr);
 
@@ -2644,6 +2656,42 @@ void WorldServer::removeEntity(EntityId entityId, bool andDie) {
 
   m_entityMap->removeEntity(entityId);
   entity->uninit();
+}
+
+void WorldServer::queueEntityDeath(EntityPtr const& entity) {
+  if (m_scriptContexts.empty())
+    return;
+
+  EntityDeathEvent event;
+  event.entityId = entity->entityId();
+  event.entityType = entity->entityType();
+  if (auto monster = as<Monster>(entity))
+    event.typeName = monster->typeName();
+  else if (auto npc = as<Npc>(entity))
+    event.typeName = npc->npcType();
+  event.uniqueId = entity->uniqueId();
+  event.position = entity->position();
+  event.worldId = m_worldId;
+  if (auto killer = m_killTracker.killer(entity->entityId())) {
+    event.killerId = killer->entityId;
+    event.damageSourceKind = killer->damageSourceKind;
+    if (auto killerEntity = m_entityMap->entity(killer->entityId)) {
+      event.killerType = killerEntity->entityType();
+      event.killerUniqueId = killerEntity->uniqueId();
+    }
+  }
+  m_pendingEntityDeaths.append(event.toJson());
+}
+
+void WorldServer::dispatchEntityDeaths() {
+  if (m_pendingEntityDeaths.empty())
+    return;
+  // Delivered after the entity is gone, outside entity iteration, so scripts
+  // may spawn or query freely.
+  for (auto const& event : take(m_pendingEntityDeaths)) {
+    for (auto& p : m_scriptContexts)
+      p.second->invoke("entityDeath", event);
+  }
 }
 
 float WorldServer::windLevel(Vec2F const& pos) const {

@@ -562,7 +562,8 @@ float Npc::health() const {
 }
 
 DamageBarType Npc::damageBar() const {
-  return DamageBarType::Default;
+  // sb2 fork (F11): opt-in via the "damageBar" status property.
+  return damageBarFromStatusProperty(m_statusController->statusProperty(DamageBarStatusProperty), DamageBarType::Default);
 }
 
 List<Drawable> Npc::portrait(PortraitMode mode) const {
@@ -891,6 +892,15 @@ LuaCallbacks Npc::makeNpcCallbacks() {
 
   callbacks.registerCallback("setStatusText", [this](Maybe<String> const& status) { m_statusText.set(status); });
   callbacks.registerCallback("setDisplayNametag", [this](bool display) { m_displayNametag.set(display); });
+
+  // sb2 fork (F11): boss style health bar for NPCs, same names as monster.setDamageBar.
+  callbacks.registerCallback("setDamageBar", [this](String const& damageBarType) {
+      auto type = DamageBarTypeNames.getLeft(damageBarType);
+      m_statusController->setStatusProperty(DamageBarStatusProperty, type == DamageBarType::Default ? Json() : Json(damageBarType));
+    });
+  callbacks.registerCallback("damageBar", [this]() -> String {
+      return DamageBarTypeNames.getRight(damageBar());
+    });
 
   callbacks.registerCallback("setPersistent", [this](bool persistent) { setPersistent(persistent); });
 
