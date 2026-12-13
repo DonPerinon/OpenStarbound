@@ -110,6 +110,35 @@ Invoked when a client or subworld leaves the world.
 
 ---
 
+#### `void` entityDeath(`JsonObject` event)
+
+*sb2 fork.* Invoked when a monster or npc on this world dies, i.e. it is removed because it should be destroyed (health ran out or its `shouldDie` returned true), not when it is unloaded with its sector. Delivered once per death on the next world update after the removal, outside entity iteration, so the handler may spawn entities or query the world; the dead entity is already gone. Nothing is computed when the world has no script contexts, and contexts without an `entityDeath` function are skipped.
+
+**event** fields (missing values are `nil`):
+
+- `entityId` – id of the dead entity
+- `entityType` – `"monster"` or `"npc"`
+- `typeName` – monster type or npc type
+- `uniqueId` – unique id of the dead entity
+- `position` – `Vec2F` position at death
+- `worldId` – id of this world, e.g. `"CelestialWorld:..."`, `"InstanceWorld:..."`, `"ClientShipWorld:<uuid>"`
+- `killerId` – entity that dealt the killing blow, or failing that the last entity that took health from it; projectiles report their owner, self damage and environmental damage do not count
+- `killerType` – entity type name of the killer (e.g. `"player"`), if it is still on the world
+- `killerUniqueId` – unique id of the killer if it is still on the world; for players this is the player uuid
+- `damageSourceKind` – damage source kind of that hit
+
+To forward deaths to a universe script context, call `universe.sendOwnUniverseMessage("myDeathMessage", event)` from the handler and register a handler for it in the universe context.
+
+```lua
+function entityDeath(event)
+  if event.killerType == "player" then
+    sb.logInfo("%s %s killed by player %s on %s", event.entityType, event.typeName, event.killerUniqueId, event.worldId)
+  end
+end
+```
+
+---
+
 ## WorldClient
 
 WorldClient script contexts can be created by adding them to `client.config` under `worldScriptContexts`, `mainWorldScriptContexts`, and `subWorldScriptContexts`.

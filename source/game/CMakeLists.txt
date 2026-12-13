@@ -45,6 +45,7 @@ SET (star_game_HEADERS
     StarEffectEmitter.hpp
     StarEffectSourceDatabase.hpp
     StarEmoteProcessor.hpp
+    StarEntityDeathEvent.hpp
     StarEntityFactory.hpp
     StarEntityMap.hpp
     StarEntityRendering.hpp
@@ -320,6 +321,7 @@ SET (star_game_SOURCES
     StarEffectEmitter.cpp
     StarEffectSourceDatabase.cpp
     StarEmoteProcessor.cpp
+    StarEntityDeathEvent.cpp
     StarEntityFactory.cpp
     StarEntityMap.cpp
     StarEntityRendering.cpp
