@@ -67,3 +67,14 @@ TEST(MerchantPricingTest, ItemOverloads) {
   EXPECT_EQ(MerchantPricing::sellPrice(Json(), item, sellFactor), (int64_t)round(stackPrice * sellFactor));
   EXPECT_EQ(MerchantPricing::sellPrice(JsonObject{{"perfectlygenericitem", 11}}, item, sellFactor), 33);
 }
+
+// OpenStarbound sb2 F13: player object in the onBuy/onSell summary.
+TEST(MerchantTradeReportTest, PlayerJson) {
+  Json player = MerchantTradeReport::playerJson("Nova", "0123456789abcdef0123456789abcdef");
+  ASSERT_TRUE(player.isType(Json::Type::Object));
+  EXPECT_EQ(player.size(), 2u);
+  EXPECT_EQ(player.getString("name"), "Nova");
+  EXPECT_EQ(player.getString("uuid"), "0123456789abcdef0123456789abcdef");
+  // Names are passed through unchanged, including an empty one.
+  EXPECT_EQ(MerchantTradeReport::playerJson("", "00").getString("name"), "");
+}

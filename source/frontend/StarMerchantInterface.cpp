@@ -337,7 +337,9 @@ void MerchantPane::buy() {
 
     auto reportItem = m_selectedItem->clone();
     reportItem->setCount(reportItem->count() * m_buyCount, true);
-    auto buySummary = JsonObject{{"item", reportItem->descriptor().toJson()}, {"total", m_buyTotal}};
+    // OpenStarbound sb2 F13: the summary also names the buying player.
+    auto buySummary = JsonObject{{"item", reportItem->descriptor().toJson()}, {"total", m_buyTotal},
+        {"player", MerchantTradeReport::playerJson(m_player->name(), m_player->uuid().hex())}};
     if (m_sourceEntityId != NullEntityId)
       m_worldClient->sendEntityMessage(m_sourceEntityId, "onBuy", {buySummary});
 
@@ -365,8 +367,12 @@ void MerchantPane::updateSellTotal() {
 
 void MerchantPane::sell() {
   if (m_sellTotal > 0) {
-    auto sellSummary = JsonObject{{"items", m_itemBag->toJson()}, {"total", m_sellTotal}};
-    m_worldClient->sendEntityMessage(m_sourceEntityId, "onSell", {sellSummary});
+    // OpenStarbound sb2 F13: the summary also names the selling player, and
+    // onSell is only sent when there is a source entity (as buy() already does).
+    auto sellSummary = JsonObject{{"items", m_itemBag->toJson()}, {"total", m_sellTotal},
+        {"player", MerchantTradeReport::playerJson(m_player->name(), m_player->uuid().hex())}};
+    if (m_sourceEntityId != NullEntityId)
+      m_worldClient->sendEntityMessage(m_sourceEntityId, "onSell", {sellSummary});
 
     m_player->inventory()->addCurrency("money", m_sellTotal);
     m_itemBag->clearItems();

@@ -54,6 +54,23 @@ overrides.
 
 ---
 
+#### Trade summaries: `player`
+
+The summaries sent with the `onBuy` and `onSell` entity messages also carry the trading player:
+
+```lua
+-- onBuy
+{item = <ItemDescriptor>, total = 160, player = {name = "Nova", uuid = "<32 hex chars>"}}
+-- onSell
+{items = {<ItemDescriptor>, ...}, total = 42, player = {name = "Nova", uuid = "<32 hex chars>"}}
+```
+
+`name` is the player's display name, `uuid` the player's UUID as a hex string. The existing keys
+are unchanged, so scripts that ignore `player` keep working. Both messages are only sent when the
+merchant pane was opened from an entity.
+
+---
+
 #### Example
 
 Object `interactData` (or the config returned from `onInteraction`):
