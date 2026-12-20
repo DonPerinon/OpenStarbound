@@ -78,6 +78,14 @@ namespace MerchantPricing {
   }
 }
 
+// OpenStarbound sb2 F13: who traded. Added as "player" to the onBuy/onSell
+// summary so merchant scripts can attribute a trade to a player.
+namespace MerchantTradeReport {
+  inline Json playerJson(String const& name, String const& uuidHex) {
+    return JsonObject{{"name", name}, {"uuid", uuidHex}};
+  }
+}
+
 class MerchantPane : public Pane {
 public:
   MerchantPane(WorldClientPtr worldClient, PlayerPtr player, Json const& settings, EntityId sourceEntityId = NullEntityId);
