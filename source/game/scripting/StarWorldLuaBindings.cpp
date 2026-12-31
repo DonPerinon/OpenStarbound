@@ -561,6 +561,21 @@ namespace LuaBindings {
           return environmentResult(serverWorld->setCelestialFlag(name, value));
         });
 
+      // sb2: F48 lazy area conversion (doc/lua/openstarbound/worldconversion.md).
+      callbacks.registerCallback("queueConversion", [serverWorld, environmentResult, environmentAllowed](Json spec) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->queueConversion(spec));
+        });
+      callbacks.registerCallback("conversionStatus", [serverWorld](Maybe<String> id) -> Json {
+          return serverWorld->conversionStatus(id);
+        });
+      callbacks.registerCallback("cancelConversion", [serverWorld, environmentAllowed](String id) -> bool {
+          if (!environmentAllowed())
+            return false;
+          return serverWorld->cancelConversion(id);
+        });
+
       callbacks.registerCallback("setDungeonGravity", [serverWorld, caller](DungeonId dungeonId, Maybe<float> gravity) {
           if (serverWorld->connectionHasPermission(callerConnection(caller), WorldPermissionType::Build))
             serverWorld->setDungeonGravity(dungeonId, gravity);

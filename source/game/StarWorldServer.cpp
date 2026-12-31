@@ -1116,6 +1116,10 @@ void WorldServer::update(float dt) {
       });
   }
 
+  // sb2: F48 conversions, after generation so a sector generated or loaded
+  // this tick is converted before its tiles reach the clients' next update.
+  updateConversions();
+
   for (EntityId entityId : toRemove)
     removeEntity(entityId, true);
   dispatchEntityDeaths();
@@ -2228,6 +2232,240 @@ Maybe<Json> WorldServer::pullEnvironmentMirror() {
   return WorldEnvironment::mirrorData(*parameters, m_environmentState);
 }
 
+WorldConversionConfig const& WorldServer::conversionConfig() const {
+  return m_conversionConfig;
+}
+
+void WorldServer::setConversionConfig(WorldConversionConfig config) {
+  m_conversionConfig = std::move(config);
+  if (m_conversionConfig.enabled && m_conversionState.anyActive()) {
+    for (auto const& sector : m_tileArray->loadedSectors())
+      queueConversionSector(sector, false);
+  }
+}
+
+WorldConversionState const& WorldServer::conversionState() const {
+  return m_conversionState;
+}
+
+int WorldServer::conversionSurfaceMinY() const {
+  return (int)m_worldTemplate->undergroundLevel();
+}
+
+Maybe<String> WorldServer::queueConversion(Json const& spec) {
+  if (!m_conversionConfig.enabled)
+    return String("world conversion is disabled (sb2_world_conversion.config enabled=false)");
+
+  WorldConversionJob job;
+  try {
+    job = WorldConversionJob::create(spec, m_conversionState.nextSeq, m_worldTemplate->size(), conversionSurfaceMinY(), m_conversionConfig.maxProtect);
+  } catch (std::exception const& e) {
+    auto reason = WorldConversion::reason(e);
+    Logger::warn("[SB2] conversion: queueConversion on {} refused: {}", m_worldId, reason);
+    return reason;
+  }
+
+  if (auto existing = m_conversionState.job(job.id)) {
+    // Idempotent re-apply: the mod may queue its jobs on every load.
+    if (existing->spec == job.spec)
+      return {};
+    return String(strf("conversion id '{}' is already used by a different spec (cancel it first)", job.id));
+  }
+
+  if (m_conversionState.jobs.size() >= m_conversionConfig.maxJobs) {
+    bool dropped = false;
+    for (size_t i = 0; i < m_conversionState.jobs.size(); ++i) {
+      if (m_conversionState.jobs[i].status == WorldConversionStatus::Complete) {
+        Logger::info("[SB2] conversion: {} forgets complete job '{}' (max_jobs {})", m_worldId, m_conversionState.jobs[i].id, m_conversionConfig.maxJobs);
+        m_conversionState.jobs.eraseAt(i);
+        dropped = true;
+        break;
+      }
+    }
+    if (!dropped)
+      return String(strf("too many conversion jobs on this world (max_jobs {})", m_conversionConfig.maxJobs));
+  }
+
+  ++m_conversionState.nextSeq;
+  Logger::info("[SB2] conversion: {} queued job '{}' (seq {}, {} sectors)", m_worldId, job.id, job.seq, job.sectorsTotal);
+  m_conversionState.jobs.append(std::move(job));
+  auto const& queued = m_conversionState.jobs.last();
+  for (auto const& sector : m_tileArray->loadedSectors()) {
+    if (queued.contains(sector))
+      queueConversionSector(sector, false);
+  }
+  return {};
+}
+
+Json WorldServer::conversionStatus(Maybe<String> const& id) const {
+  if (id) {
+    if (auto job = m_conversionState.job(*id))
+      return job->describe();
+    return Json();
+  }
+  JsonArray jobs;
+  for (auto const& job : m_conversionState.jobs)
+    jobs.append(job.describe());
+  return JsonObject{
+    {"enabled", m_conversionConfig.enabled},
+    {"queuedSectors", m_conversionQueue.size()},
+    {"lastTick", JsonObject{
+        {"sectors", m_conversionLastTick.sectors},
+        {"tiles", m_conversionLastTick.tiles},
+        {"changed", m_conversionLastTick.changed},
+        {"micros", m_conversionLastTick.micros}
+      }},
+    {"jobs", jobs}
+  };
+}
+
+bool WorldServer::cancelConversion(String const& id) {
+  for (size_t i = 0; i < m_conversionState.jobs.size(); ++i) {
+    if (m_conversionState.jobs[i].id == id) {
+      auto const& job = m_conversionState.jobs[i];
+      Logger::info("[SB2] conversion: {} cancelled job '{}' ({}/{} sectors, {} tiles changed)", m_worldId, id, job.sectorsDone, job.sectorsTotal, job.tilesChanged);
+      m_conversionState.jobs.eraseAt(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+void WorldServer::queueConversionSector(ServerTileSectorArray::Sector const& sector, bool front) {
+  if (!m_conversionQueued.add(sector))
+    return;
+  if (front)
+    m_conversionQueue.prepend(sector);
+  else
+    m_conversionQueue.append(sector);
+}
+
+void WorldServer::conversionSectorReady(ServerTileSectorArray::Sector const& sector) {
+  if (!m_conversionConfig.enabled || !m_conversionState.anyActive())
+    return;
+  // Sectors a player is entering go first.
+  queueConversionSector(sector, true);
+}
+
+bool WorldServer::conversionKeepsTile(ServerTile const& tile) const {
+  if (!m_conversionConfig.enabled || !m_conversionConfig.reapplyBiomeFilter)
+    return false;
+  return tile.dungeonId == ConstructionDungeonId || m_protectedDungeonIds.contains(tile.dungeonId);
+}
+
+WorldServer::ConversionTickStats const& WorldServer::lastConversionTick() const {
+  return m_conversionLastTick;
+}
+
+size_t WorldServer::convertSector(ServerTileSectorArray::Sector const& sector, size_t& changed) {
+  RectI region = m_tileArray->sectorRegion(sector);
+  size_t visited = 0;
+  auto materialHue = [this](BiomeIndex biome, MaterialId material) {
+      return m_worldTemplate->biomeMaterialHueShift(biome, material);
+    };
+  auto protectedDungeon = [this](DungeonId dungeonId) {
+      return m_protectedDungeonIds.contains(dungeonId);
+    };
+  auto materialDatabase = Root::singleton().materialDatabase();
+
+  for (auto& job : m_conversionState.jobs) {
+    if (!job.active() || job.isDone(sector) || !job.contains(sector))
+      continue;
+
+    bool anyChanged = false;
+    bool foregroundChanged = false;
+    for (auto const& rect : job.overlap(region)) {
+      for (int x = rect.xMin(); x < rect.xMax(); ++x) {
+        for (int y = rect.yMin(); y < rect.yMax(); ++y) {
+          ++visited;
+          Vec2I pos(x, y);
+          ServerTile* tile = m_tileArray->modifyTile(pos);
+          if (!tile || WorldConversion::skipTile(*tile, job.rules, protectedDungeon))
+            continue;
+          if (!job.rules.protect.empty()) {
+            Vec2F center(x + 0.5f, y + 0.5f);
+            bool inside = false;
+            for (auto const& circle : job.rules.protect) {
+              if (vmagSquared(m_geometry.diff(center, circle.center)) <= circle.radius * circle.radius) {
+                inside = true;
+                break;
+              }
+            }
+            if (inside)
+              continue;
+          }
+
+          auto result = WorldConversion::convertTile(*tile, job.rules, *materialDatabase, materialHue);
+          if (!result.changed())
+            continue;
+          ++changed;
+          ++job.tilesChanged;
+          anyChanged = true;
+          foregroundChanged |= result.foreground;
+          // The tile update carries materials, mods and the liquid level.
+          queueTileUpdates(pos);
+        }
+      }
+    }
+
+    // Wake collision, falling blocks, liquids and rooted entities once per
+    // sector instead of per tile.
+    if (foregroundChanged) {
+      dirtyCollision(region);
+      m_fallingBlocksAgent->visitRegion(region);
+    }
+    if (anyChanged) {
+      m_liquidEngine->visitRegion(region);
+      checkEntityBreaks(RectF(region).padded(1));
+    }
+
+    job.markDone(sector);
+    if (!job.active())
+      Logger::info("[SB2] conversion: {} job '{}' complete ({} sectors, {} tiles changed)", m_worldId, job.id, job.sectorsTotal, job.tilesChanged);
+  }
+  return visited;
+}
+
+void WorldServer::updateConversions() {
+  m_conversionLastTick = ConversionTickStats();
+  if (!m_conversionConfig.enabled || m_conversionQueue.empty())
+    return;
+  if (!m_conversionState.anyActive()) {
+    m_conversionQueue.clear();
+    m_conversionQueued.clear();
+    return;
+  }
+
+  size_t tileBudget = m_conversionConfig.tilesPerTick;
+  double msBudget = m_conversionConfig.msPerTick;
+  if (m_fidelityConfig.isType(Json::Type::Object)) {
+    if (auto tiles = m_fidelityConfig.optUInt("conversionTilesPerTick"))
+      tileBudget = std::max<size_t>(*tiles, 1);
+    if (auto ms = m_fidelityConfig.optDouble("conversionMsPerTick"))
+      msBudget = *ms;
+  }
+
+  int64_t start = Time::monotonicMicroseconds();
+  auto& stats = m_conversionLastTick;
+  while (!m_conversionQueue.empty()) {
+    auto sector = m_conversionQueue.takeFirst();
+    m_conversionQueued.remove(sector);
+    // Unloaded since queued: converted when it loads again.
+    if (!m_worldStorage->sectorActive(sector))
+      continue;
+    size_t tiles = convertSector(sector, stats.changed);
+    if (tiles == 0)
+      continue;
+    stats.tiles += tiles;
+    ++stats.sectors;
+    if (stats.tiles >= tileBudget)
+      break;
+    if ((Time::monotonicMicroseconds() - start) / 1000.0 >= msBudget)
+      break;
+  }
+  stats.micros = (double)(Time::monotonicMicroseconds() - start);
+}
+
 Maybe<pair<String, String>> WorldServer::pullNewPlanetType() {
   if (m_newPlanetType)
     return m_newPlanetType.take();
@@ -2399,6 +2637,25 @@ void WorldServer::init(bool firstTime) {
   } catch (std::exception const& e) {
     Logger::error("[SB2] fields: config /configs/sb2_fields.config rejected, force fields disabled: {}", outputException(e, false));
     m_fieldManager = make_shared<FieldManager>(FieldManagerConfig(), m_geometry);
+  }
+
+  // sb2: F48 world conversion, off unless
+  // /configs/sb2_world_conversion.config enables it.
+  try {
+    Json conversionConfig;
+    if (assets->assetExists("/configs/sb2_world_conversion.config"))
+      conversionConfig = assets->json("/configs/sb2_world_conversion.config");
+    m_conversionConfig = WorldConversionConfig::fromJson(conversionConfig);
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] conversion: config /configs/sb2_world_conversion.config rejected, world conversion disabled: {}", outputException(e, false));
+    m_conversionConfig = WorldConversionConfig();
+  }
+  // Jobs of the world, kept even while disabled.  An unknown version throws:
+  // the world refuses to load rather than losing the jobs.
+  m_conversionState = WorldConversionState::fromJson(take(m_conversionStateJson), m_worldTemplate->size(), conversionSurfaceMinY(), m_conversionConfig.maxProtect);
+  for (auto const& job : m_conversionState.jobs) {
+    if (job.status == WorldConversionStatus::Error)
+      Logger::error("[SB2] conversion: {} job '{}' cannot run: {}", m_worldId, job.id, job.error.value());
   }
 
   // sb2: F47 world environment changes, off unless
@@ -3657,6 +3914,9 @@ void WorldServer::readMetadata() {
   // Re-mirror on every load so the celestial entry heals if the universe
   // missed the last change (crash between world save and celestial save).
   m_environmentMirrorPending = m_environmentState.modified();
+
+  // sb2: F48, parsed in init() once the config is known.
+  m_conversionStateJson = metadata.get("sb2Conversion", Json());
 }
 
 void WorldServer::writeMetadata() {
@@ -3691,6 +3951,9 @@ void WorldServer::writeMetadata() {
   // worlds keep upstream metadata.
   if (m_environmentState.modified() || m_environmentState.weatherBiome)
     metadata = metadata.set("sb2Environment", m_environmentState.toJson());
+  // sb2: F48, only for worlds that ever had a conversion job.
+  if (m_conversionState.persistent())
+    metadata = metadata.set("sb2Conversion", m_conversionState.toJson());
 
   m_worldStorage->setWorldMetadata(versioningDatabase->makeCurrentVersionedJson("WorldMetadata", metadata));
 }

@@ -181,6 +181,7 @@ SET (star_game_HEADERS
     StarWorldLayout.hpp
     StarWorldParameters.hpp
     StarWorldEnvironment.hpp
+    StarWorldConversion.hpp
     StarWorldRenderData.hpp
     StarWorldServer.hpp
     StarWorldServerThread.hpp
@@ -465,6 +466,7 @@ SET (star_game_SOURCES
     StarWorldLayout.cpp
     StarWorldParameters.cpp
     StarWorldEnvironment.cpp
+    StarWorldConversion.cpp
     StarWorldServer.cpp
     StarWorldServerThread.cpp
     StarWorldStorage.cpp

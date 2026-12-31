@@ -17,6 +17,7 @@
 #include "StarRpcPromise.hpp"
 #include "StarEntityDeathEvent.hpp"
 #include "StarWorldEnvironment.hpp"
+#include "StarWorldConversion.hpp"
 
 namespace Star {
 
@@ -205,6 +206,38 @@ public:
   // Used by the universe server to mirror the environment into the celestial
   // database (like pullNewPlanetType).
   Maybe<Json> pullEnvironmentMirror();
+
+  // sb2: F48 lazy, budgeted conversion of liquids, materials and mods over an
+  // area (docs/terraforming.md in the sb2 mod, doc/lua/openstarbound/
+  // worldconversion.md).  Off unless /configs/sb2_world_conversion.config
+  // enables it; queued jobs of a world are kept either way.
+  struct ConversionTickStats {
+    size_t sectors = 0;
+    size_t tiles = 0;
+    size_t changed = 0;
+    double micros = 0.0;
+  };
+  WorldConversionConfig const& conversionConfig() const;
+  // Tests and tools; the world normally reads the config in init().
+  void setConversionConfig(WorldConversionConfig config);
+  WorldConversionState const& conversionState() const;
+  // Queues a job; the reason when refused.  The same id with the same spec
+  // again is accepted and changes nothing (idempotent re-apply).
+  Maybe<String> queueConversion(Json const& spec);
+  // One job (null when unknown) or, without an id, every job plus the cost
+  // of the last tick.
+  Json conversionStatus(Maybe<String> const& id) const;
+  // Stops and forgets a job (active, complete or failed).  Tiles already
+  // converted stay converted.
+  bool cancelConversion(String const& id);
+  // A sector was loaded or generated (WorldGenerator); it is converted on
+  // the next tick.
+  void conversionSectorReady(ServerTileSectorArray::Sector const& sector);
+  // F21 change: reapplyBiome leaves this tile alone.
+  bool conversionKeepsTile(ServerTile const& tile) const;
+  // One budgeted pass; update() calls it every tick.
+  void updateConversions();
+  ConversionTickStats const& lastConversionTick() const;
 
   ConnectionId connection() const override;
   WorldGeometry geometry() const override;
@@ -517,6 +550,19 @@ private:
   bool m_environmentMirrorPending = false;
   Maybe<String> editEnvironment(function<Maybe<String>(VisitableWorldParameters&, WorldEnvironmentState&)> const& edit, bool snapshot = true);
   void applyWorldParameters(VisitableWorldParametersConstPtr const& previous, VisitableWorldParametersPtr updated);
+  // sb2: F48
+  WorldConversionConfig m_conversionConfig;
+  WorldConversionState m_conversionState;
+  // Raw metadata until init() has the config and the databases.
+  Json m_conversionStateJson;
+  Deque<ServerTileSectorArray::Sector> m_conversionQueue;
+  HashSet<ServerTileSectorArray::Sector> m_conversionQueued;
+  ConversionTickStats m_conversionLastTick;
+  void queueConversionSector(ServerTileSectorArray::Sector const& sector, bool front);
+  // Converts one sector for every active job that has not converted it.
+  // Returns the tiles visited.
+  size_t convertSector(ServerTileSectorArray::Sector const& sector, size_t& changed);
+  int conversionSurfaceMinY() const;
   LuaRootPtr m_luaRoot;
 
   StringMap<ScriptComponentPtr> m_scriptContexts;
