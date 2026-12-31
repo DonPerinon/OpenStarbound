@@ -18,6 +18,7 @@
 #include "StarPlayerInventory.hpp"
 #include "StarItemBag.hpp"
 #include "StarQuestManager.hpp"
+#include "StarLogging.hpp"
 
 namespace Star {
 
@@ -82,6 +83,33 @@ MerchantPane::MerchantPane(
 
   Json paneLayout = m_settings.get("paneLayout");
   paneLayout = jsonMerge(paneLayout, m_settings.get("paneLayoutOverride", {}));
+
+  // sb2: F15, optional mod button from interactData.scriptPaneButton { caption, pane, count }.
+  // Bad data is logged once per distinct message and ignored; without the key nothing changes.
+  {
+    String buttonError;
+    m_scriptPaneButton = Sb2MerchantButton::parse(m_settings.get("scriptPaneButton", Json()),
+        [&](String const& path) { return assets->assetExists(path); }, &buttonError);
+    if (!buttonError.empty()) {
+      static StringSet s_loggedErrors;
+      if (s_loggedErrors.add(buttonError))
+        Logger::warn("MerchantPane: {}, no extra button shown", buttonError);
+    }
+    if (m_scriptPaneButton) {
+      // Layout can be replaced by patching "sb2ScriptPaneButtonLayout" into merchant.config.
+      Json buttonLayout = m_settings.get("sb2ScriptPaneButtonLayout", JsonObject{
+          {"type", "button"},
+          {"base", "/interface/merchant/button.png"},
+          {"hover", "/interface/merchant/buttonhover.png"},
+          {"position", JsonArray{119, 30}},
+          {"zlevel", 2}});
+      buttonLayout = buttonLayout.set("callback", "sb2ScriptPaneButton")
+          .set("caption", Sb2MerchantButton::label(*m_scriptPaneButton));
+      paneLayout = paneLayout.set("sb2ScriptPaneButton", buttonLayout);
+      reader.registerCallback("sb2ScriptPaneButton", [=](Widget*) { openScriptPaneButton(); });
+    }
+  }
+
   reader.construct(paneLayout, this);
 
   m_tabSet = findChild<TabSetWidget>("buySellTabs");
@@ -122,6 +150,23 @@ void MerchantPane::dismissed() {
 
   if (m_sourceEntityId != NullEntityId)
     m_worldClient->sendEntityMessage(m_sourceEntityId, "onMerchantClosed");
+}
+
+void MerchantPane::setScriptPaneOpener(ScriptPaneOpener opener) {
+  m_scriptPaneOpener = std::move(opener);
+}
+
+// sb2: F15
+void MerchantPane::openScriptPaneButton() {
+  if (!m_scriptPaneButton)
+    return;
+  if (!m_scriptPaneOpener) {
+    Logger::warn("MerchantPane: no script pane opener set, cannot open '{}'", m_scriptPaneButton->pane);
+    return;
+  }
+  // Copy first: the opener may dismiss this pane.
+  String pane = m_scriptPaneButton->pane;
+  m_scriptPaneOpener(pane, m_sourceEntityId);
 }
 
 PanePtr MerchantPane::createTooltip(Vec2I const& screenPosition) {
