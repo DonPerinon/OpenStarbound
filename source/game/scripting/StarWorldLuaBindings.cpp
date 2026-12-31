@@ -1,4 +1,5 @@
 #include "StarWorldLuaBindings.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarWorld.hpp"
 #include "StarBlocksAlongLine.hpp"
@@ -2010,6 +2011,12 @@ namespace LuaBindings {
     if (!world->connectionHasPermission(callerConnection(caller), WorldPermissionType::Interact))
       if (world->connectionHasPermission(entity->originConnection(), WorldPermissionType::Interact))
         return {};
+    // sb2: F18 count and time callScriptedEntity per target entity
+    if (int64_t sb2Start = Sb2ScriptTiming::begin(world, true)) {
+      auto result = entity->callScript(function, args);
+      Sb2ScriptTiming::endScriptedCall(sb2Start, world, entityId);
+      return result;
+    }
     return entity->callScript(function, args);
   }
 

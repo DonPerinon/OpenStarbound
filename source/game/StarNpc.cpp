@@ -1,4 +1,5 @@
 #include "StarNpc.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarDataStreamExtra.hpp"
 #include "StarWorld.hpp"
 #include "StarRoot.hpp"
@@ -406,7 +407,13 @@ void Npc::update(float dt, uint64_t) {
   m_movementController->setTimestep(dt);
 
   if (isMaster()) {
+    // sb2: F18 script update timing
+    int64_t sb2Start = Sb2ScriptTiming::begin(world(), m_scriptComponent.updateReady());
     m_scriptComponent.update(m_scriptComponent.updateDt(dt));
+    if (sb2Start)
+      Sb2ScriptTiming::end(sb2Start, world(), this, [&]() {
+          return Sb2ScriptStats::EntityInfo{"npc", m_npcVariant.typeName, Sb2ScriptTiming::joinScripts(m_scriptComponent.scripts())};
+        });
 
     if (inConflictingLoungeAnchor())
       m_movementController->resetAnchorState();

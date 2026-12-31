@@ -33,6 +33,7 @@ SET (star_game_HEADERS
     StarCollisionBlock.hpp
     StarCollisionGenerator.hpp
     StarCommandProcessor.hpp
+    StarSb2ScriptTiming.hpp
     StarDamage.hpp
     StarDamageDatabase.hpp
     StarDamageManager.hpp
@@ -312,6 +313,7 @@ SET (star_game_SOURCES
     StarCollisionBlock.cpp
     StarCollisionGenerator.cpp
     StarCommandProcessor.cpp
+    StarSb2ScriptTiming.cpp
     StarDamage.cpp
     StarDamageDatabase.cpp
     StarDamageManager.cpp

@@ -1,4 +1,5 @@
 #include "StarUniverseServer.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarAiDatabase.hpp"
 #include "StarAssets.hpp"
 #include "StarBiomeDatabase.hpp"
@@ -39,6 +40,7 @@ UniverseServer::UniverseServer(String const& storageDir, bool const& isLocal)
       m_workerPool("UniverseServerWorkerPool"),
       m_clients(MinClientConnectionId, MaxClientConnectionId) {
   m_isLocal = isLocal;
+  Sb2ScriptTiming::configureFromRoot(); // sb2: F18
   
   String const LockFile = "universe.lock";
   
