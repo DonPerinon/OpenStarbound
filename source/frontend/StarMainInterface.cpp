@@ -1,4 +1,5 @@
 #include "StarMainInterface.hpp"
+#include "StarSb2Strings.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarLogging.hpp"
 #include "StarLexicalCast.hpp"
@@ -479,7 +480,7 @@ void MainInterface::handleInteractAction(InteractAction interactAction) {
           String icon, planetName;
           if (m_client->playerWorld().is<ClientShipWorldId>()) {
             icon = "ship";
-            planetName = "Player Ship";
+            planetName = Sb2Strings::get("bookmark.playerShip", "Player Ship");
           } else if (m_client->playerWorld().is<CelestialWorldId>()) {
             icon = worldTemplate->worldParameters()->typeName;
             planetName = worldTemplate->worldName();
