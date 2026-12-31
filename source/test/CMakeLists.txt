@@ -80,6 +80,7 @@ SET (star_game_tests_SOURCES
       merchant_price_test.cpp
       mod_storage_test.cpp
       root_test.cpp
+      sb2_strings_test.cpp
       server_test.cpp
       spawn_test.cpp
       stat_test.cpp

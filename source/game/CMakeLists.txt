@@ -117,6 +117,7 @@ SET (star_game_HEADERS
     StarRebuilder.hpp
     StarRoot.hpp
     StarRootLoader.hpp
+    StarSb2Strings.hpp
     StarServerClientContext.hpp
     StarSky.hpp
     StarSkyParameters.hpp
@@ -393,6 +394,7 @@ SET (star_game_SOURCES
     StarRebuilder.cpp
     StarRoot.cpp
     StarRootLoader.cpp
+    StarSb2Strings.cpp
     StarServerClientContext.cpp
     StarSky.cpp
     StarSkyParameters.cpp

@@ -1,4 +1,5 @@
 #include "StarGraphicsMenu.hpp"
+#include "StarSb2Strings.hpp"
 #include "StarRoot.hpp"
 #include "StarAssets.hpp"
 #include "StarConfiguration.hpp"
@@ -212,7 +213,7 @@ void GraphicsMenu::syncGui() {
   } else {
     interfaceScaleSlider->setVal(m_interfaceScaleList.size() - 1);
   }
-  fetchChild<LabelWidget>("interfaceScaleValueLabel")->setText(interfaceScale != 0 ? toString(interfaceScale) : "AUTO");
+  fetchChild<LabelWidget>("interfaceScaleValueLabel")->setText(interfaceScale != 0 ? toString(interfaceScale) : Sb2Strings::get("graphics.interfaceScaleAuto", "AUTO"));
 
   auto zoomSlider = fetchChild<SliderBarWidget>("zoomSlider");
   auto zoomLevel = m_localChanges.get("zoomLevel").toFloat();
