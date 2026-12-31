@@ -102,6 +102,7 @@ SET (star_game_tests_SOURCES
       universe_connection_test.cpp
       universe_broadcast_test.cpp
       sb2_entity_death_test.cpp
+      sb2_world_environment_test.cpp
       weather_domain_test.cpp
       weather_test.cpp
     )
