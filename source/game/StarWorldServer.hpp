@@ -15,6 +15,9 @@
 #include "StarWorldRenderData.hpp"
 #include "StarWarping.hpp"
 #include "StarRpcPromise.hpp"
+#include "StarEntityDeathEvent.hpp"
+#include "StarWorldEnvironment.hpp"
+#include "StarWorldConversion.hpp"
 
 namespace Star {
 
@@ -24,6 +27,10 @@ STAR_CLASS(Sky);
 STAR_STRUCT(SkyParameters);
 STAR_CLASS(DamageManager);
 STAR_CLASS(WireProcessor);
+STAR_CLASS(PowerGrid);
+STAR_CLASS(FluidGrid);
+STAR_CLASS(Object);
+STAR_CLASS(FieldManager);
 STAR_CLASS(EntityMap);
 STAR_CLASS(WorldStorage);
 STAR_CLASS(FallingBlocksAgent);
@@ -125,6 +132,112 @@ public:
   float expiryTime();
 
   void update(float dt);
+
+  // sb2: F17 native power grid.  Null when the grid config failed to load;
+  // check enabled() before use.
+  PowerGridPtr const& powerGrid() const;
+  // Registers the calling object as a grid node.  `config` is the Lua table
+  // of powerGrid.register (type, requiredPower, capacity, stored,
+  // conductive, chargeOrder); class and order come from the object
+  // (`sb2_grid` parameter, sb2_grid.config tables).  Returns false when the
+  // grid is disabled or the entity is not an object.
+  // sb2: F17 `self` is the registering object when it calls from its own init(),
+  // before it is in the entity map; otherwise it is looked up by id.
+  bool registerPowerNode(EntityId entityId, Json const& config, Object* self = nullptr);
+  // Changes the priority class of a consumer and stores it on the object as
+  // parameter `sb2_grid = {v: 1, class, order}`.
+  bool setPowerNodeClass(EntityId entityId, String const& className, int order);
+  // Called by Object::uninit: writes the battery working copy back into the
+  // object script storage and removes the node.
+  void removePowerNode(EntityId entityId);
+
+  // sb2: F19 native fluid networks.  Null when the config failed to load;
+  // check enabled() before use.
+  FluidGridPtr const& fluidGrid() const;
+  // Registers `object` as a fluid node.  `config` is the object parameter
+  // `sb2_fluid` or the Lua table of fluidGrid.register (type, tier, rate,
+  // capacity, conductive, persist, fluid, content).  Saved content comes
+  // from the object parameter `sb2_fluid_state = {v: 1, fluid, amount}`.
+  // Returns false when disabled or the config is unusable (logged).
+  bool registerFluidNode(Object& object, Json const& config);
+  // Writes the node's current share into `sb2_fluid_state` (Object::destroy,
+  // before the item drop, so a tank with retainObjectParametersInItem keeps it).
+  void syncFluidNode(EntityId entityId);
+  // Called by Object::uninit: writes the share into the object and removes
+  // the node; the network keeps the rest.
+  void removeFluidNode(Object& object);
+  // sb2: F20 force fields.  Null when the config failed to load.
+  FieldManagerPtr const& fieldManager() const;
+  // Replaces the field manager (tests and tools; the world normally builds
+  // it from /configs/sb2_fields.config).
+  void setFieldManager(FieldManagerPtr fieldManager);
+  // Called by Object::uninit after its script uninit.
+  void removeFieldsOwnedBy(EntityId entityId);
+  // Message "sb2_fieldAbsorb" from a client that blocked one of its own
+  // projectiles: drains the field of `owner`.
+  Json absorbRemoteFieldHit(EntityId owner, JsonArray const& args);
+  // World simulation time used for field events (seconds since world load).
+  double fieldTime() const;
+
+  // sb2: F47 runtime change of the world environment (docs/terraforming.md
+  // in the sb2 mod).  Off unless /configs/sb2_environment.config enables it.
+  // Setters return the reason when nothing changed (disabled, no visitable
+  // parameters, unknown status effect or biome, bad flag name).  Every
+  // successful change keeps the original fields (first change only), sends
+  // WorldParametersUpdatePacket to the clients and queues the celestial
+  // mirror (pullEnvironmentMirror).
+  WorldEnvironmentConfig const& environmentConfig() const;
+  // Tests and tools; the world normally reads the config in init().
+  void setEnvironmentConfig(WorldEnvironmentConfig config);
+  WorldEnvironmentState const& environmentState() const;
+  // Lua view, null when the world has no visitable parameters (ships).
+  Json environmentParameters() const;
+  Maybe<String> setEnvironmentStatusEffects(StringList effects);
+  Maybe<String> setAirless(bool airless);
+  // Weather pool of `biome` (as setPlanetType picks it); none restores the
+  // world's original pool.
+  Maybe<String> setWeatherFromBiome(Maybe<String> const& biome);
+  // Restores effects, airless and weather pool from the original snapshot
+  // and forgets it.  Celestial flags are left alone.
+  Maybe<String> resetEnvironment();
+  // Json parameter of the celestial entry, name must start with
+  // celestialFlagPrefix; null removes it.
+  Maybe<String> setCelestialFlag(String const& name, Json const& value);
+  // Used by the universe server to mirror the environment into the celestial
+  // database (like pullNewPlanetType).
+  Maybe<Json> pullEnvironmentMirror();
+
+  // sb2: F48 lazy, budgeted conversion of liquids, materials and mods over an
+  // area (docs/terraforming.md in the sb2 mod, doc/lua/openstarbound/
+  // worldconversion.md).  Off unless /configs/sb2_world_conversion.config
+  // enables it; queued jobs of a world are kept either way.
+  struct ConversionTickStats {
+    size_t sectors = 0;
+    size_t tiles = 0;
+    size_t changed = 0;
+    double micros = 0.0;
+  };
+  WorldConversionConfig const& conversionConfig() const;
+  // Tests and tools; the world normally reads the config in init().
+  void setConversionConfig(WorldConversionConfig config);
+  WorldConversionState const& conversionState() const;
+  // Queues a job; the reason when refused.  The same id with the same spec
+  // again is accepted and changes nothing (idempotent re-apply).
+  Maybe<String> queueConversion(Json const& spec);
+  // One job (null when unknown) or, without an id, every job plus the cost
+  // of the last tick.
+  Json conversionStatus(Maybe<String> const& id) const;
+  // Stops and forgets a job (active, complete or failed).  Tiles already
+  // converted stay converted.
+  bool cancelConversion(String const& id);
+  // A sector was loaded or generated (WorldGenerator); it is converted on
+  // the next tick.
+  void conversionSectorReady(ServerTileSectorArray::Sector const& sector);
+  // F21 change: reapplyBiome leaves this tile alone.
+  bool conversionKeepsTile(ServerTile const& tile) const;
+  // One budgeted pass; update() calls it every tick.
+  void updateConversions();
+  ConversionTickStats const& lastConversionTick() const;
 
   ConnectionId connection() const override;
   WorldGeometry geometry() const override;
@@ -365,6 +478,9 @@ private:
   // Queues pending (step based) updates to the given player
   void queueUpdatePackets(ConnectionId clientId, bool sendRemoteUpdates);
   void updateDamage(float dt);
+  // sb2 fork (F12): queue / deliver entityDeath(event) to world script contexts.
+  void queueEntityDeath(EntityPtr const& entity);
+  void dispatchEntityDeaths();
 
   void updateDamagedBlocks(float dt);
 
@@ -416,9 +532,42 @@ private:
   HashSet<Vec2I> m_damagedBlocks;
   DamageManagerPtr m_damageManager;
   WireProcessorPtr m_wireProcessor;
+  // sb2: F17
+  PowerGridPtr m_powerGrid;
+  double m_powerGridElapsed = 0.0;
+  void updatePowerGrid(double elapsed);
+  // sb2: F19
+  FluidGridPtr m_fluidGrid;
+  double m_fluidGridElapsed = 0.0;
+  void updateFluidGrid(double elapsed);
+  void writeFluidState(Object& object, String const& fluid, double amount);
+  // sb2: F20
+  FieldManagerPtr m_fieldManager;
+  void updateFields(float dt, List<EntityId>& toRemove);
+  // sb2: F47
+  WorldEnvironmentConfig m_environmentConfig;
+  WorldEnvironmentState m_environmentState;
+  bool m_environmentMirrorPending = false;
+  Maybe<String> editEnvironment(function<Maybe<String>(VisitableWorldParameters&, WorldEnvironmentState&)> const& edit, bool snapshot = true);
+  void applyWorldParameters(VisitableWorldParametersConstPtr const& previous, VisitableWorldParametersPtr updated);
+  // sb2: F48
+  WorldConversionConfig m_conversionConfig;
+  WorldConversionState m_conversionState;
+  // Raw metadata until init() has the config and the databases.
+  Json m_conversionStateJson;
+  Deque<ServerTileSectorArray::Sector> m_conversionQueue;
+  HashSet<ServerTileSectorArray::Sector> m_conversionQueued;
+  ConversionTickStats m_conversionLastTick;
+  void queueConversionSector(ServerTileSectorArray::Sector const& sector, bool front);
+  // Converts one sector for every active job that has not converted it.
+  // Returns the tiles visited.
+  size_t convertSector(ServerTileSectorArray::Sector const& sector, size_t& changed);
+  int conversionSurfaceMinY() const;
   LuaRootPtr m_luaRoot;
 
   StringMap<ScriptComponentPtr> m_scriptContexts;
+  EntityKillTracker m_killTracker;
+  List<Json> m_pendingEntityDeaths;
 
   WorldGeometry m_geometry;
   double m_currentTime;

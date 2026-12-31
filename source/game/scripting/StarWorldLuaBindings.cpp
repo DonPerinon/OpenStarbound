@@ -1,4 +1,5 @@
 #include "StarWorldLuaBindings.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarWorld.hpp"
 #include "StarBlocksAlongLine.hpp"
@@ -13,6 +14,7 @@
 #include "StarProjectile.hpp"
 #include "StarRoot.hpp"
 #include "StarWorldServer.hpp"
+#include "StarPowerGrid.hpp"
 #include "StarWorldClient.hpp"
 #include "StarWorldTemplate.hpp"
 #include "StarWorldParameters.hpp"
@@ -516,6 +518,62 @@ namespace LuaBindings {
       callbacks.registerCallback("setPlanetType", [serverWorld, caller](String planetType, String primaryBiomeName) {
           if (serverWorld->connectionHasPermission(callerConnection(caller), WorldPermissionType::Build))
             serverWorld->setPlanetType(planetType, primaryBiomeName);
+        });
+
+      // sb2: F47 runtime environment (doc/lua/openstarbound/worldenvironment.md).
+      // Setters return true, or false and the reason; nothing changes on
+      // failure.  Off unless /configs/sb2_environment.config enables them.
+      typedef LuaTupleReturn<bool, Maybe<String>> EnvironmentResult;
+      auto environmentResult = [](Maybe<String> const& error) -> EnvironmentResult {
+        if (error)
+          return EnvironmentResult(false, *error);
+        return EnvironmentResult(true, Maybe<String>());
+      };
+      auto environmentAllowed = [serverWorld, caller]() {
+        return serverWorld->connectionHasPermission(callerConnection(caller), WorldPermissionType::Build);
+      };
+      callbacks.registerCallback("environmentParameters", [serverWorld]() -> Json {
+          return serverWorld->environmentParameters();
+        });
+      callbacks.registerCallback("setEnvironmentStatusEffects", [serverWorld, environmentResult, environmentAllowed](StringList effects) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->setEnvironmentStatusEffects(std::move(effects)));
+        });
+      callbacks.registerCallback("setAirless", [serverWorld, environmentResult, environmentAllowed](bool airless) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->setAirless(airless));
+        });
+      callbacks.registerCallback("setWeatherFromBiome", [serverWorld, environmentResult, environmentAllowed](Maybe<String> biome) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->setWeatherFromBiome(biome));
+        });
+      callbacks.registerCallback("resetEnvironment", [serverWorld, environmentResult, environmentAllowed]() {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->resetEnvironment());
+        });
+      callbacks.registerCallback("setCelestialFlag", [serverWorld, environmentResult, environmentAllowed](String name, Json value) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->setCelestialFlag(name, value));
+        });
+
+      // sb2: F48 lazy area conversion (doc/lua/openstarbound/worldconversion.md).
+      callbacks.registerCallback("queueConversion", [serverWorld, environmentResult, environmentAllowed](Json spec) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->queueConversion(spec));
+        });
+      callbacks.registerCallback("conversionStatus", [serverWorld](Maybe<String> id) -> Json {
+          return serverWorld->conversionStatus(id);
+        });
+      callbacks.registerCallback("cancelConversion", [serverWorld, environmentAllowed](String id) -> bool {
+          if (!environmentAllowed())
+            return false;
+          return serverWorld->cancelConversion(id);
         });
 
       callbacks.registerCallback("setDungeonGravity", [serverWorld, caller](DungeonId dungeonId, Maybe<float> gravity) {
@@ -1805,7 +1863,15 @@ namespace LuaBindings {
     
     if (auto container = world->get<ContainerObject>(entityId)) {
       auto toConsume = ItemDescriptor(items);
-      return container->consumeItems(toConsume).result();
+      auto result = container->consumeItems(toConsume).result();
+      // sb2: F17 fuel counter for registered generators
+      if (result && *result) {
+        if (auto worldServer = dynamic_cast<WorldServer*>(world)) {
+          if (auto const& grid = worldServer->powerGrid(); grid && grid->enabled())
+            grid->countFuel(entityId, toConsume.name(), toConsume.count());
+        }
+      }
+      return result;
     }
 
     return {};
@@ -1817,7 +1883,18 @@ namespace LuaBindings {
     
     if (auto container = world->get<ContainerObject>(entityId)) {
       if (offset < container->containerSize()) {
-        return container->consumeItems(offset, count).result();
+        // sb2: F17 fuel counter for registered generators
+        String itemName;
+        if (auto item = container->itemBag()->at(offset))
+          itemName = item->name();
+        auto result = container->consumeItems(offset, count).result();
+        if (result && *result && !itemName.empty() && count > 0) {
+          if (auto worldServer = dynamic_cast<WorldServer*>(world)) {
+            if (auto const& grid = worldServer->powerGrid(); grid && grid->enabled())
+              grid->countFuel(entityId, itemName, (uint64_t)count);
+          }
+        }
+        return result;
       }
     }
 
@@ -2010,6 +2087,12 @@ namespace LuaBindings {
     if (!world->connectionHasPermission(callerConnection(caller), WorldPermissionType::Interact))
       if (world->connectionHasPermission(entity->originConnection(), WorldPermissionType::Interact))
         return {};
+    // sb2: F18 count and time callScriptedEntity per target entity
+    if (int64_t sb2Start = Sb2ScriptTiming::begin(world, true)) {
+      auto result = entity->callScript(function, args);
+      Sb2ScriptTiming::endScriptedCall(sb2Start, world, entityId);
+      return result;
+    }
     return entity->callScript(function, args);
   }
 

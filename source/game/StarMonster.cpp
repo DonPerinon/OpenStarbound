@@ -1,4 +1,5 @@
 #include "StarMonster.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarWorld.hpp"
 #include "StarLogging.hpp"
 #include "StarRoot.hpp"
@@ -459,7 +460,13 @@ void Monster::update(float dt, uint64_t) {
     } else {
       if (m_scriptComponent.updateReady())
         m_physicsForces.set({});
+      // sb2: F18 script update timing
+      int64_t sb2Start = Sb2ScriptTiming::begin(world(), m_scriptComponent.updateReady());
       m_scriptComponent.update(m_scriptComponent.updateDt(dt));
+      if (sb2Start)
+        Sb2ScriptTiming::end(sb2Start, world(), this, [&]() {
+            return Sb2ScriptStats::EntityInfo{"monster", typeName(), Sb2ScriptTiming::joinScripts(m_scriptComponent.scripts())};
+          });
 
       if (shouldDie())
         knockout();

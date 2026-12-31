@@ -17,6 +17,8 @@
 #include "StarItemDatabase.hpp"
 #include "StarObjectDatabase.hpp"
 #include "StarObject.hpp"
+#include "StarForceField.hpp"
+#include "StarProjectile.hpp"
 #include "StarEntityFactory.hpp"
 #include "StarWorldTemplate.hpp"
 #include "StarStoredFunctions.hpp"
@@ -1317,6 +1319,58 @@ WorldClient::ScriptComponentPtr WorldClient::scriptContext(String const& context
     return nullptr;
 }
 
+FieldManagerPtr const& WorldClient::fieldManager() {
+  if (!m_fieldManager) {
+    FieldManagerConfig config;
+    try {
+      auto assets = Root::singleton().assets();
+      if (assets->assetExists("/configs/sb2_fields.config"))
+        config = FieldManagerConfig::fromJson(assets->json("/configs/sb2_fields.config"));
+    } catch (std::exception const& e) {
+      Logger::error("[SB2] fields: config /configs/sb2_fields.config rejected on the client, defaults used: {}", outputException(e, false));
+    }
+    m_fieldManager = make_shared<FieldManager>(config, m_geometry);
+  }
+  return m_fieldManager;
+}
+
+void WorldClient::updateFields(List<EntityId>& toRemove) {
+  auto& fields = *m_fieldManager;
+  fields.setGeometry(m_geometry);
+  if (!fields.hasOnlineFields())
+    return;
+  size_t checked = 0;
+  HashSet<EntityId> seen;
+  List<ProjectilePtr> candidates;
+  for (auto const& region : fields.queryRegions(true)) {
+    m_entityMap->forEachEntity(region, [&](EntityPtr const& entity) {
+        if (entity->entityType() == EntityType::Projectile && entity->isMaster() && seen.add(entity->entityId()))
+          candidates.append(as<Projectile>(entity));
+      });
+  }
+  for (auto const& projectile : candidates) {
+    if (projectile->sb2FieldBlocked())
+      continue;
+    ++checked;
+    auto line = projectile->sb2TravelLine();
+    auto hit = fields.checkProjectile(projectile->getTeam(), line.min(), line.max());
+    if (!hit || projectile->sb2FieldIgnore())
+      continue;
+    // The server owns the capacitor: report the hit, block locally.
+    sendEntityMessage(hit->owner, "sb2_fieldAbsorb", JsonArray{hit->field, projectile->sb2FieldDamage(),
+        projectile->sb2FieldDrainMultiplier(), hit->point[0], hit->point[1]});
+    bool wasDying = projectile->shouldDestroy();
+    projectile->sb2FieldBlock(hit->point);
+    if (fields.config().reapBlockedProjectiles) {
+      if (!wasDying)
+        toRemove.append(projectile->entityId());
+    } else {
+      removeEntity(projectile->entityId(), false);
+    }
+  }
+  fields.countProjectileCheck(checked);
+}
+
 void WorldClient::update(float dt) {
   m_expiryTimer.tick(dt);
   
@@ -1393,6 +1447,10 @@ void WorldClient::update(float dt) {
     }, [](EntityPtr const& a, EntityPtr const& b) {
       return a->entityType() < b->entityType();
     });
+
+  // sb2: F20 own projectiles against replicated force fields
+  if (m_fieldManager && m_fieldManager->size() > 0)
+    updateFields(toRemove);
   
   if (m_headless) {
     if (m_entityMap->size() > 0) {

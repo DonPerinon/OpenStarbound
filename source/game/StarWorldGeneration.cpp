@@ -682,19 +682,26 @@ void WorldGenerator::generateSectorLevel(WorldStorage* worldStorage, Sector cons
     else
       prepareSectorBiomeBlocks(worldStorage, sector);
     m_worldServer->activateLiquidRegion(worldStorage->tileArray()->sectorRegion(sector));
+    // sb2: F48, a freshly generated sector gets the pending conversions
+    m_worldServer->conversionSectorReady(sector);
   }
 }
 
 void WorldGenerator::sectorLoadLevelChanged(WorldStorage* worldStorage, Sector const& sector, SectorLoadLevel loadLevel) {
   if (loadLevel == SectorLoadLevel::Loaded) {
-    if (worldStorage->sectorGenerationLevel(sector) == SectorGenerationLevel::Complete)
+    if (worldStorage->sectorGenerationLevel(sector) == SectorGenerationLevel::Complete) {
       m_worldServer->activateLiquidRegion(worldStorage->tileArray()->sectorRegion(sector));
+      // sb2: F48, a sector loaded from disk gets the pending conversions
+      m_worldServer->conversionSectorReady(sector);
+    }
   }
 }
 
 void WorldGenerator::terraformSector(WorldStorage* worldStorage, Sector const& sector) {
   // Logger::info("terraforming sector {}...", sector);
   reapplyBiome(worldStorage, sector);
+  // sb2: F48, conversions run after the biome reapplication
+  m_worldServer->conversionSectorReady(sector);
 }
 
 void WorldGenerator::initEntity(WorldStorage*, EntityId entityId, EntityPtr const& entity) {
@@ -1227,6 +1234,15 @@ void WorldGenerator::reapplyBiome(WorldStorage* worldStorage, ServerTileSectorAr
         tile->blockBiomeIndex = blockInfo.blockBiomeIndex;
         tile->environmentBiomeIndex = blockInfo.environmentBiomeIndex;
         tile->biomeTransition = true;
+
+        // sb2: F21 change (with F48 enabled): player built tiles and
+        // protected dungeons keep their blocks and mods.
+        // No biome items are placed on them either.
+        if (m_worldServer->conversionKeepsTile(*tile)) {
+          if (!blockInfo.biomeTransition)
+            tile->biomeTransition = false;
+          continue;
+        }
 
         // replace biome blocks
         if (tile->foreground == oldBiome->mainBlock || oldBiome->subBlocks.contains(tile->foreground)) {

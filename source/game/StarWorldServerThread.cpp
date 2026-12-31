@@ -170,6 +170,17 @@ Maybe<pair<String, String>> WorldServerThread::pullNewPlanetType() {
   }
 }
 
+Maybe<Json> WorldServerThread::pullEnvironmentMirror() {
+  try {
+    RecursiveMutexLocker locker(m_mutex);
+    return m_worldServer->pullEnvironmentMirror();
+  } catch (std::exception const& e) {
+    Logger::error("WorldServerThread exception caught: {}", outputException(e, true));
+    m_errorOccurred = true;
+    return {};
+  }
+}
+
 void WorldServerThread::executeAction(WorldServerAction action) {
   RecursiveMutexLocker locker(m_mutex);
   action(this, m_worldServer.get());

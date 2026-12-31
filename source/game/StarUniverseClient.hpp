@@ -13,6 +13,8 @@
 #include "StarLuaComponents.hpp"
 #include "StarUniverse.hpp"
 #include "StarLockFile.hpp"
+#include "StarUniverseBroadcast.hpp"
+#include "StarSb2SaveThrottle.hpp"
 
 // TODO: make this more thread safe
 
@@ -79,6 +81,11 @@ public:
 
   bool playerOnOwnShip() const;
   bool playerIsOriginal() const;
+
+  // sb2: F42 asks for the main player file to be written to disk at the end of
+  // the current client update, throttled (Sb2SaveThrottle). Returns false when
+  // there is no connected main player, true when the save is scheduled.
+  bool requestPlayerSave();
 
   WorldId playerWorld() const;
   bool isAdmin() const;
@@ -152,6 +159,8 @@ private:
   void setPause(bool pause);
 
   void handlePackets(List<PacketPtr> const& packets);
+  void handleUniverseBroadcast(String const& message, JsonArray const& args);
+  void deliverPendingBroadcasts();
   void reset();
   
   mutable RecursiveMutex m_mutex;
@@ -186,8 +195,12 @@ private:
   GameTimer m_respawnTimer;
 
   int64_t m_storageTriggerDeadline;
+  // sb2: F42 forced player saves requested from Lua (player.saveToDisk()).
+  Sb2SaveThrottle m_playerSaveThrottle;
 
   List<ChatReceivedMessage> m_pendingMessages;
+  // Broadcasts waiting for the main player to be in a world.
+  UniverseBroadcastQueue m_pendingBroadcasts;
 
   Maybe<String> m_disconnectReason;
 

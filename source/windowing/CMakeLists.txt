@@ -12,6 +12,7 @@ INCLUDE_DIRECTORIES (
 SET (star_windowing_HEADERS
         StarButtonGroup.hpp
         StarButtonWidget.hpp
+        StarCanvasLayer.hpp
         StarCanvasWidget.hpp
         StarFlowLayout.hpp
         StarFuelWidget.hpp
@@ -45,6 +46,7 @@ SET (star_windowing_HEADERS
 SET (star_windowing_SOURCES
         StarButtonGroup.cpp
         StarButtonWidget.cpp
+        StarCanvasLayer.cpp
         StarCanvasWidget.cpp
         StarFlowLayout.cpp
         StarFuelWidget.cpp
