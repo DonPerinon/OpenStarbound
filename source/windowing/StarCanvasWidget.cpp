@@ -1,9 +1,18 @@
 #include "StarCanvasWidget.hpp"
+#include "StarTime.hpp"
+#include "StarRoot.hpp"
+#include "StarAssets.hpp"
+#include "StarJsonExtra.hpp"
 
 namespace Star {
 
 CanvasWidget::CanvasWidget() {
   m_ignoreInterfaceScale = m_captureKeyboard = m_captureMouse = false;
+  // sb2: F14, a missing sprite is a clear Lua error at setLayer time instead
+  // of a silent placeholder texture.
+  m_layers.imageCheck = [](String const& image) {
+    Root::singleton().assets()->image(AssetPath::split(image));
+  };
 }
 
 void CanvasWidget::setCaptureMouseEvents(bool captureMouse) {
@@ -135,8 +144,180 @@ KeyboardCaptureMode CanvasWidget::keyboardCaptureMode() const {
   return m_captureKeyboard ? KeyboardCaptureMode::KeyEvents : KeyboardCaptureMode::None;
 }
 
+void CanvasWidget::setLayer(String const& name, Json const& spec) {
+  m_layers.setLayer(name, spec);
+}
+
+void CanvasWidget::setLayerTransform(String const& name, Json const& transform) {
+  m_layers.setTransform(name, transform);
+}
+
+void CanvasWidget::setLayerVisible(String const& name, bool visible) {
+  m_layers.setVisible(name, visible);
+}
+
+bool CanvasWidget::removeLayer(String const& name) {
+  m_layerGpu.remove(name);
+  return m_layers.removeLayer(name);
+}
+
+StringList CanvasWidget::layerNames() const {
+  return m_layers.names();
+}
+
+Json CanvasWidget::layerStats(String const& name) const {
+  auto layer = m_layers.layer(name);
+  if (!layer)
+    return {};
+  size_t tiles = 0;
+  if (auto gpu = m_layerGpu.ptr(name))
+    tiles = gpu->revision == layer->revision ? gpu->tiles.size() : 0;
+  return JsonObject{
+    {"rasterSize", jsonFromVec2U(layer->raster.image.size())},
+    {"rasterOrigin", jsonFromVec2I(layer->raster.origin)},
+    {"rasterScale", layer->raster.scale},
+    {"rasterMicros", layer->raster.micros},
+    {"tiles", tiles},
+    {"visible", layer->visible},
+    {"z", layer->spec.z == CanvasLayerSpec::Z::Over ? "over" : "under"},
+    {"drawMicros", m_layerDrawMicros}
+  };
+}
+
+void CanvasWidget::renderLayers(Vec2F const& renderingOffset, CanvasLayerSpec::Z z) {
+  auto& context = GuiContext::singleton();
+  float const s = m_ignoreInterfaceScale ? 1.0f : context.interfaceScale();
+  RectF const canvasRect = RectF::withSize(renderingOffset, Vec2F(size()));
+  auto& primitives = context.renderer()->immediatePrimitives();
+  float const now = (float)Time::monotonicTime();
+
+  for (auto const& entry : m_layers.layers()) {
+    auto const& layer = entry.second;
+    if (!layer.visible || layer.spec.z != z)
+      continue;
+    auto const& spec = layer.spec;
+
+    auto& gpu = m_layerGpu[entry.first];
+    if (gpu.revision != layer.revision) {
+      // Rebuild textures once per raster change (not per frame). Large
+      // rasters are split into tiles no larger than MaxTextureSide.
+      gpu = LayerGpu();
+      gpu.revision = layer.revision;
+      Vec2U imageSize = layer.raster.image.size();
+      unsigned const tileSide = CanvasLayerLimits::MaxTextureSide;
+      for (unsigned ty = 0; ty < imageSize[1]; ty += tileSide) {
+        for (unsigned tx = 0; tx < imageSize[0]; tx += tileSide) {
+          Vec2U tileSize(min(tileSide, imageSize[0] - tx), min(tileSide, imageSize[1] - ty));
+          TexturePtr texture;
+          if (tileSize == imageSize)
+            texture = context.renderer()->createTexture(layer.raster.image, TextureAddressing::Clamp, TextureFiltering::Nearest);
+          else
+            texture = context.renderer()->createTexture(layer.raster.image.subImage(Vec2U(tx, ty), tileSize), TextureAddressing::Clamp, TextureFiltering::Nearest);
+          gpu.tiles.append({texture, RectI::withSize(Vec2I(tx, ty), Vec2I(tileSize))});
+        }
+      }
+      for (auto const& dot : spec.dots)
+        gpu.dotSprites.append(dot.sprite.empty() ? AssetPath() : AssetPath::split(dot.sprite));
+      for (auto const& sprite : spec.sprites)
+        gpu.sprites.append(AssetPath::split(sprite.image));
+    }
+
+    Vec2I const shift = layer.transform.shift();
+
+    // Raster tiles: pan is only this translation.
+    Vec2F const rasterMin = Vec2F(layer.raster.origin + shift);
+    for (auto const& tile : gpu.tiles) {
+      RectF rect = RectF(tile.second).translated(rasterMin + renderingOffset);
+      if (!rect.intersects(canvasRect))
+        continue;
+      primitives.emplace_back(std::in_place_type_t<RenderQuad>(), tile.first, rect.scaled(s), Vec4B::filled(255), 0.0f);
+    }
+
+    // Dots move along their line, positions are computed per frame.
+    for (size_t i = 0; i < spec.dots.size(); ++i) {
+      auto const& dot = spec.dots[i];
+      auto const& line = spec.lines[dot.line];
+      float t = dot.t + dot.speed * now;
+      t -= std::floor(t);
+      Vec2I p = layer.transform.toCanvasPx(line.from + (line.to - line.from) * t);
+      Vec2F pos = Vec2F(p) + renderingOffset;
+      if (gpu.dotSprites[i].basePath.empty()) {
+        float half = (float)(dot.size / 2);
+        RectF rect = RectF::withSize(pos - Vec2F(half, half), Vec2F::filled((float)dot.size));
+        context.drawQuad(rect.scaled(s), spec.palette[dot.color]);
+      } else {
+        Vec2F texSize = Vec2F(context.textureSize(gpu.dotSprites[i]));
+        Vec2F ll = Vec2F(Vec2I::floor(pos - texSize / 2.0f));
+        context.drawQuad(gpu.dotSprites[i], RectF::withSize(ll, texSize).scaled(s), Vec4B::filled(255));
+      }
+    }
+
+    for (size_t i = 0; i < spec.sprites.size(); ++i) {
+      auto const& sprite = spec.sprites[i];
+      Vec2F pos = Vec2F(layer.transform.toCanvasPx(sprite.at)) + sprite.offset + renderingOffset;
+      Vec2F texSize = Vec2F(context.textureSize(gpu.sprites[i]));
+      Vec2F ll = Vec2F(Vec2I::floor(pos - texSize / 2.0f));
+      RectF rect = RectF::withSize(ll, texSize);
+      if (!rect.intersects(canvasRect))
+        continue;
+      context.drawQuad(gpu.sprites[i], rect.scaled(s), Vec4B::filled(255));
+    }
+
+    if (!spec.labels.empty()) {
+      m_layerTextStyle.fontSize = spec.fontSize;
+      m_layerTextStyle.font = spec.font;
+      m_layerTextStyle.shadow = Vec4B::filled(0);
+      if (!gpu.labelsMeasured) {
+        context.setTextStyle(m_layerTextStyle, s);
+        gpu.labelLineHeight = (float)spec.fontSize + 1.0f;
+        for (auto const& label : spec.labels) {
+          float width = 0;
+          for (auto const& line : label.lines)
+            width = max(width, context.determineInterfaceTextSize(line.first, TextPositioning()).width());
+          gpu.labelSizes.append(Vec2F(std::ceil(width) + 4.0f, gpu.labelLineHeight * label.lines.size() + 3.0f));
+        }
+        context.clearTextStyle();
+        gpu.labelsMeasured = true;
+      }
+
+      for (size_t i = 0; i < spec.labels.size(); ++i) {
+        auto const& label = spec.labels[i];
+        Vec2F size = gpu.labelSizes[i];
+        Vec2F topLeft = Vec2F(layer.transform.toCanvasPx(label.at)) + label.offset + renderingOffset;
+        RectF box(topLeft[0], topLeft[1] - size[1], topLeft[0] + size[0], topLeft[1]);
+        if (!box.intersects(canvasRect))
+          continue;
+        if (label.boxFill)
+          context.drawQuad(box.scaled(s), spec.palette[*label.boxFill]);
+        if (label.boxBorder) {
+          Vec4B bc = spec.palette[*label.boxBorder];
+          context.drawQuad(RectF(box.xMin(), box.yMin(), box.xMax(), box.yMin() + 1).scaled(s), bc);
+          context.drawQuad(RectF(box.xMin(), box.yMax() - 1, box.xMax(), box.yMax()).scaled(s), bc);
+          context.drawQuad(RectF(box.xMin(), box.yMin() + 1, box.xMin() + 1, box.yMax() - 1).scaled(s), bc);
+          context.drawQuad(RectF(box.xMax() - 1, box.yMin() + 1, box.xMax(), box.yMax() - 1).scaled(s), bc);
+        }
+        for (size_t l = 0; l < label.lines.size(); ++l) {
+          m_layerTextStyle.color = spec.palette[label.lines[l].second];
+          context.setTextStyle(m_layerTextStyle, s);
+          TextPositioning tp(Vec2F(box.xMin() + 2.0f, box.yMax() - 1.0f - gpu.labelLineHeight * l), HorizontalAnchor::LeftAnchor, VerticalAnchor::TopAnchor);
+          if (m_ignoreInterfaceScale)
+            context.renderText(label.lines[l].first, tp);
+          else
+            context.renderInterfaceText(label.lines[l].first, tp);
+        }
+        context.clearTextStyle();
+      }
+    }
+  }
+}
+
 void CanvasWidget::renderImpl() {
   auto renderingOffset = Vec2F(screenPosition());
+
+  // sb2: F14 retained layers below the immediate draw calls.
+  int64_t layerStart = m_layers.layers().empty() ? 0 : Time::monotonicMicroseconds();
+  renderLayers(renderingOffset, CanvasLayerSpec::Z::Under);
+  int64_t layerMicros = m_layers.layers().empty() ? 0 : Time::monotonicMicroseconds() - layerStart;
 
   for (auto const& op : m_renderOps) {
     if (auto args = op.ptr<ImageOp>())
@@ -157,6 +338,13 @@ void CanvasWidget::renderImpl() {
       tupleUnpackFunction(bind(&CanvasWidget::renderTriangles, this, renderingOffset, _1, _2), *args);
     if (auto args = op.ptr<TextOp>())
       tupleUnpackFunction(bind(&CanvasWidget::renderText, this, renderingOffset, _1, _2, _3), *args);
+  }
+
+  // sb2: F14 retained layers above the immediate draw calls.
+  if (!m_layers.layers().empty()) {
+    layerStart = Time::monotonicMicroseconds();
+    renderLayers(renderingOffset, CanvasLayerSpec::Z::Over);
+    m_layerDrawMicros = layerMicros + Time::monotonicMicroseconds() - layerStart;
   }
 }
 
