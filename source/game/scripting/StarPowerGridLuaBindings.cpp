@@ -9,7 +9,7 @@
 
 namespace Star {
 
-LuaCallbacks LuaBindings::makePowerGridCallbacks(WorldServer* world, EntityId selfId) {
+LuaCallbacks LuaBindings::makePowerGridCallbacks(WorldServer* world, EntityId selfId, Object* self) {
   LuaCallbacks callbacks;
 
   auto grid = [world]() -> PowerGrid* {
@@ -69,8 +69,10 @@ LuaCallbacks LuaBindings::makePowerGridCallbacks(WorldServer* world, EntityId se
   if (selfId == NullEntityId)
     return callbacks;
 
-  callbacks.registerCallback("register", [world, selfId](Json const& config) -> bool {
-      return world->registerPowerNode(selfId, config.isNull() ? JsonObject() : config);
+  // sb2: objects call register from init(), before they are in the entity
+  // map, so the object pointer is passed along instead of looked up by id.
+  callbacks.registerCallback("register", [world, selfId, self](Json const& config) -> bool {
+      return world->registerPowerNode(selfId, config.isNull() ? JsonObject() : config, self);
     });
 
   callbacks.registerCallback("unregister", [grid, selfId]() {

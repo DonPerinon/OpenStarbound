@@ -136,7 +136,9 @@ public:
   // conductive, chargeOrder); class and order come from the object
   // (`sb2_grid` parameter, sb2_grid.config tables).  Returns false when the
   // grid is disabled or the entity is not an object.
-  bool registerPowerNode(EntityId entityId, Json const& config);
+  // sb2: F17 `self` is the registering object when it calls from its own init(),
+  // before it is in the entity map; otherwise it is looked up by id.
+  bool registerPowerNode(EntityId entityId, Json const& config, Object* self = nullptr);
   // Changes the priority class of a consumer and stores it on the object as
   // parameter `sb2_grid = {v: 1, class, order}`.
   bool setPowerNodeClass(EntityId entityId, String const& className, int order);
