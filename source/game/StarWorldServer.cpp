@@ -10,6 +10,8 @@
 #include "StarPowerGridLuaBindings.hpp"
 #include "StarFluidGrid.hpp"
 #include "StarFluidGridLuaBindings.hpp"
+#include "StarForceField.hpp"
+#include "StarForceFieldLuaBindings.hpp"
 #include "StarWireEntity.hpp"
 #include "StarWorldImpl.hpp"
 #include "StarWorldGeneration.hpp"
@@ -188,6 +190,8 @@ void WorldServer::initLua(UniverseServer* universe) {
     scriptComponent->addCallbacks("powerGrid", LuaBindings::makePowerGridCallbacks(this, NullEntityId));
     // sb2: F19 world level fluid network queries
     scriptComponent->addCallbacks("fluidGrid", LuaBindings::makeFluidGridCallbacks(this, nullptr));
+    // sb2: F20 world level force field queries
+    scriptComponent->addCallbacks("forceField", LuaBindings::makeForceFieldCallbacks(this, NullEntityId));
     scriptComponent->init(this);
   }
 }
@@ -1017,6 +1021,11 @@ void WorldServer::update(float dt) {
   if (Sb2ScriptTiming::enabled())
     Sb2ScriptTiming::tick(m_worldId);
 
+  // sb2: F20 force fields: after the entities moved, before damage is
+  // resolved, so a blocked projectile never deals damage behind the field.
+  if (m_fieldManager && m_fieldManager->size() > 0)
+    updateFields(dt, toRemove);
+
   for (auto& pair : m_scriptContexts)
     pair.second->update(pair.second->updateDt(dt));
 
@@ -1378,6 +1387,121 @@ void WorldServer::updateFluidGrid(double elapsed) {
   }
   auto micros = Time::monotonicMicroseconds() - start;
   LogMap::set(strf("server_{}_fluid_grid", m_worldId), strf("{} nodes, {} networks, {} us", m_fluidGrid->nodeIds().size(), m_fluidGrid->networkCount(), micros));
+}
+
+// sb2: F20 force fields glue
+
+FieldManagerPtr const& WorldServer::fieldManager() const {
+  return m_fieldManager;
+}
+
+void WorldServer::setFieldManager(FieldManagerPtr fieldManager) {
+  m_fieldManager = std::move(fieldManager);
+}
+
+double WorldServer::fieldTime() const {
+  return m_currentTime;
+}
+
+void WorldServer::removeFieldsOwnedBy(EntityId entityId) {
+  if (m_fieldManager && m_fieldManager->size() > 0)
+    m_fieldManager->removeOwner(entityId);
+}
+
+Json WorldServer::absorbRemoteFieldHit(EntityId owner, JsonArray const& args) {
+  // Client predicted block of a client mastered projectile:
+  // [fieldId, damage, drainMultiplier, x, y].  Trust based (co-op), clamped.
+  if (!m_fieldManager || args.size() < 5)
+    return false;
+  FieldId id = (FieldId)args[0].toUInt();
+  if (m_fieldManager->owner(id) != owner)
+    return false;
+  double damage = clamp(args[1].toDouble(), 0.0, m_fieldManager->config().maxRemoteAbsorb);
+  double drain = clamp(args[2].toDouble(), 0.0, 10.0);
+  Vec2F point((float)args[3].toDouble(), (float)args[4].toDouble());
+  return m_fieldManager->absorb(id, damage, point, m_currentTime, drain) > 0.0;
+}
+
+void WorldServer::updateFields(float dt, List<EntityId>& toRemove) {
+  auto start = Time::monotonicMicroseconds();
+  auto& fields = *m_fieldManager;
+
+  fields.tickPower(dt, m_currentTime, [this](EntityId owner, double joules) -> Maybe<bool> {
+      if (!m_powerGrid || !m_powerGrid->enabled() || !m_powerGrid->hasNode(owner))
+        return {};
+      return m_powerGrid->request(owner, joules);
+    });
+
+  size_t checked = 0;
+  size_t blocked = 0;
+  size_t pushed = 0;
+  if (fields.hasOnlineFields()) {
+    HashSet<EntityId> seen;
+    List<ProjectilePtr> candidates;
+    for (auto const& region : fields.queryRegions(true)) {
+      m_entityMap->forEachEntity(region, [&](EntityPtr const& entity) {
+          if (entity->entityType() == EntityType::Projectile && entity->isMaster() && seen.add(entity->entityId()))
+            candidates.append(as<Projectile>(entity));
+        });
+    }
+    for (auto const& projectile : candidates) {
+      if (projectile->sb2FieldBlocked())
+        continue;
+      ++checked;
+      auto line = projectile->sb2TravelLine();
+      auto hit = fields.checkProjectile(projectile->getTeam(), line.min(), line.max());
+      if (!hit || projectile->sb2FieldIgnore())
+        continue;
+      bool wasDying = projectile->shouldDestroy();
+      fields.absorb(hit->field, projectile->sb2FieldDamage(), hit->point, m_currentTime, projectile->sb2FieldDrainMultiplier());
+      projectile->sb2FieldBlock(hit->point);
+      ++blocked;
+      if (fields.config().reapBlockedProjectiles) {
+        if (!wasDying)
+          toRemove.append(projectile->entityId());
+      } else {
+        removeEntity(projectile->entityId(), false);
+      }
+    }
+
+    seen.clear();
+    List<shared_ptr<ActorEntity>> actors;
+    for (auto const& region : fields.queryRegions(false)) {
+      m_entityMap->forEachEntity(region, [&](EntityPtr const& entity) {
+          auto type = entity->entityType();
+          if ((type == EntityType::Monster || type == EntityType::Npc) && entity->isMaster() && seen.add(entity->entityId())) {
+            if (auto actor = as<ActorEntity>(entity))
+              actors.append(std::move(actor));
+          }
+        });
+    }
+    for (auto const& actor : actors) {
+      auto movement = actor->movementController();
+      if (!movement)
+        continue;
+      RectF body = movement->localBoundBox();
+      float radius = max(body.width(), body.height()) / 2.0f;
+      if (auto push = fields.checkHostile(actor->getTeam(), movement->position(), movement->velocity(), radius)) {
+        movement->setPosition(push->position);
+        movement->setVelocity(push->velocity);
+        ++pushed;
+      }
+    }
+  }
+  fields.countProjectileCheck(checked);
+  fields.countPushed(pushed);
+
+  for (auto owner : fields.takeDirtyOwners(m_currentTime)) {
+    if (auto object = get<Object>(owner))
+      object->setScriptedAnimationParameter("sb2_fields", fields.replicaFor(owner));
+  }
+  for (auto const& event : fields.takeEvents()) {
+    if (auto object = get<Object>(event.owner))
+      object->callScript("sb2_fieldEvent", {m_luaRoot->luaEngine().luaFrom<Json>(event.event)});
+  }
+
+  auto micros = Time::monotonicMicroseconds() - start;
+  LogMap::set(strf("server_{}_fields", m_worldId), strf("{} fields, {} projectiles checked, {} blocked, {} pushed, {} us", fields.size(), checked, blocked, pushed, micros));
 }
 
 uint64_t WorldServer::currentStep() const {
@@ -2106,6 +2230,16 @@ void WorldServer::init(bool firstTime) {
       auto sector = m_worldStorage->sectorForPosition(tile);
       return sector && m_worldStorage->sectorLoadLevel(*sector) == SectorLoadLevel::Loaded;
     });
+  // sb2: F20 force fields, off unless /configs/sb2_fields.config enables them
+  try {
+    Json fieldConfig;
+    if (assets->assetExists("/configs/sb2_fields.config"))
+      fieldConfig = assets->json("/configs/sb2_fields.config");
+    m_fieldManager = make_shared<FieldManager>(FieldManagerConfig::fromJson(fieldConfig), m_geometry);
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] fields: config /configs/sb2_fields.config rejected, force fields disabled: {}", outputException(e, false));
+    m_fieldManager = make_shared<FieldManager>(FieldManagerConfig(), m_geometry);
+  }
 
   m_luaRoot = make_shared<LuaRoot>();
   m_luaRoot->luaEngine().setNullTerminated(false);

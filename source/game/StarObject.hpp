@@ -126,6 +126,10 @@ public:
   // object.setConfigParameter), used to persist the power grid class.
   void setConfigParameter(String const& key, Json const& value);
 
+  // sb2: F20 sets a scripted animation parameter from C++ (same as the Lua
+  // object.setAnimationParameter), used to replicate force fields.
+  void setScriptedAnimationParameter(String const& key, Json const& value);
+
   virtual size_t nodeCount(WireDirection direction) const override;
   virtual Vec2I nodePosition(WireNode wireNode) const override;
   virtual List<WireConnection> connectionsForNode(WireNode wireNode) const override;
@@ -217,6 +221,13 @@ private:
   // Base class render() simply calls all of these in turn.
   void renderLights(RenderCallback* renderCallback) const;
   void renderParticles(RenderCallback* renderCallback);
+  // sb2: F20 client side force field replica and default look
+  void updateSb2Fields(float dt);
+  void renderSb2Fields(RenderCallback* renderCallback);
+  Json m_sb2FieldReplica;
+  float m_sb2FieldTime = 0.0f;
+  float m_sb2FieldFlash = 0.0f;
+  uint64_t m_sb2FieldHits = 0;
   void renderSounds(RenderCallback* renderCallback);
 
   List<ObjectOrientationPtr> const& getOrientations() const;

@@ -21,6 +21,7 @@ namespace Star {
 
 STAR_STRUCT(Biome);
 STAR_CLASS(WorldTemplate);
+STAR_CLASS(FieldManager);
 STAR_CLASS(Sky);
 STAR_CLASS(Parallax);
 STAR_CLASS(LuaRoot);
@@ -40,6 +41,9 @@ STAR_EXCEPTION(WorldClientException, StarException);
 
 class WorldClient : public World {
 public:
+  // sb2: F20 client side force field replicas (created on first use)
+  FieldManagerPtr const& fieldManager();
+
   typedef LuaMessageHandlingComponent<LuaUpdatableComponent<LuaWorldComponent<LuaBaseComponent>>> ScriptComponent;
   typedef shared_ptr<ScriptComponent> ScriptComponentPtr;
   
@@ -254,6 +258,9 @@ private:
   // Queues pending (step based) updates to server,
   void queueUpdatePackets(bool sendEntityUpdates);
   void handleDamageNotifications();
+  // sb2: F20 force field replicas: block own projectiles, report to the server
+  void updateFields(List<EntityId>& toRemove);
+  FieldManagerPtr m_fieldManager;
 
   void sparkDamagedBlocks();
 
