@@ -1,3 +1,11 @@
 {
-  "scriptContexts" : { "OpenStarbound" : ["/scripts/opensb/worldserver/worldserver.lua"] }
+  "scriptContexts" : { "OpenStarbound" : ["/scripts/opensb/worldserver/worldserver.lua"] },
+
+  // sb2: F17 native power grid step (once a second at 60 steps/s)
+  "fidelitySettings" : {
+    "minimum" : { "powerGridUpdate" : [60, 7] },
+    "low" : { "powerGridUpdate" : [60, 7] },
+    "medium" : { "powerGridUpdate" : [60, 7] },
+    "high" : { "powerGridUpdate" : [60, 7] }
+  }
 }
