@@ -100,3 +100,9 @@ Gets the maximum scroll position of a ScrollArea widget. This is the maximum off
 #### `void` widget.clearListSelected(`String` widgetName)
 
 Clears the selected item in a ListWidget, if any.
+
+---
+
+### CanvasWidget retained layers
+
+`canvas:setLayer`, `canvas:setLayerTransform`, `canvas:setLayerVisible`, `canvas:removeLayer`, `canvas:layerNames` and `canvas:layerStats` are described in [canvaslayers.md](canvaslayers.md).

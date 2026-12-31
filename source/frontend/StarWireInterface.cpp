@@ -1,4 +1,5 @@
 #include "StarWireInterface.hpp"
+#include "StarSb2Strings.hpp"
 #include "StarGuiReader.hpp"
 #include "StarRoot.hpp"
 #include "StarWorldClient.hpp"
@@ -35,7 +36,7 @@ WirePane::WirePane(WorldClientPtr worldClient, PlayerPtr player, WorldPainterPtr
   m_firstStripeThickness = config.get("firstStripeThickness").toFloat();
   m_secondStripeThickness = config.get("secondStripeThickness").toFloat();
 
-  setTitle({}, "", "Wire you looking at me like that?");
+  setTitle({}, "", Sb2Strings::get("wire.subtitle", "Wire you looking at me like that?"));
   disableScissoring();
   markAsContainer();
 }

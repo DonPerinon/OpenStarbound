@@ -1,4 +1,5 @@
 #include "StarClientApplication.hpp"
+#include "StarSb2Strings.hpp"
 #include "StarConfiguration.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarFile.hpp"
@@ -734,7 +735,7 @@ void ClientApplication::changeState(MainAppState newState) {
         m_player = m_playerStorage->loadPlayer(*uuid);
 
       if (!m_player) {
-        setError("Error loading player!");
+        setError(Sb2Strings::get("error.loadingPlayer", "Error loading player!"));
         return;
       }
     }
@@ -764,7 +765,7 @@ void ClientApplication::changeState(MainAppState newState) {
         try {
           packetSocket = TcpPacketSocket::open(TcpSocket::connectTo(*address));
         } catch (StarException const& e) {
-          setError(strf("Join failed! Error connecting to '{}'", *address), e);
+          setError(Sb2Strings::get("error.joinConnect", "Join failed! Error connecting to '<address>'", {{"address", toString(*address)}}), e);
           return;
         }
 
@@ -774,7 +775,7 @@ void ClientApplication::changeState(MainAppState newState) {
         if (auto p2pNetworkingService = app->p2pNetworkingService()) {
           auto result = p2pNetworkingService->connectToPeer(*p2pPeerId);
           if (result.isLeft()) {
-            setError(strf("Cannot join peer: {}", result.left()));
+            setError(Sb2Strings::get("error.joinPeer", "Cannot join peer: <error>", {{"error", result.left()}}));
             return;
           } else {
             packetSocket = P2PPacketSocket::open(std::move(result.right()));
@@ -803,13 +804,13 @@ void ClientApplication::changeState(MainAppState newState) {
           m_universeServer = make_shared<UniverseServer>(m_root->toStoragePath("universe"),true);
           m_universeServer->start();
         } catch (StarException const& e) {
-          setError("Unable to start local server", e);
+          setError(Sb2Strings::get("error.localServer", "Unable to start local server"), e);
           return;
         }
       }
 
       if (auto errorMessage = m_universeClient->connect(m_universeServer->addLocalClient(), "", "")) {
-        setError(strf("Error connecting locally: {}", *errorMessage));
+        setError(Sb2Strings::get("error.connectLocal", "Error connecting locally: <error>", {{"error", *errorMessage}}));
         return;
       }
     }
@@ -1223,9 +1224,9 @@ void ClientApplication::updateRunning(float dt) {
         m_cinematicOverlay->stop();
         String errMessage;
         if (auto disconnectReason = m_universeClient->disconnectReason())
-          errMessage = strf("You were disconnected from the server for the following reason:\n{}", *disconnectReason);
+          errMessage = Sb2Strings::get("error.disconnected", "You were disconnected from the server for the following reason:\n<reason>", {{"reason", *disconnectReason}});
         else
-          errMessage = "Client-server connection no longer valid!";
+          errMessage = Sb2Strings::get("error.connectionLost", "Client-server connection no longer valid!");
         setError(errMessage);
         changeState(MainAppState::Title);
         return true;

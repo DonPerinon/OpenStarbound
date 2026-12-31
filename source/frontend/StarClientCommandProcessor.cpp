@@ -55,7 +55,9 @@ ClientCommandProcessor::ClientCommandProcessor(UniverseClientPtr universeClient,
     {"upgradeship", bind(&ClientCommandProcessor::upgradeShip, this, _1)},
     {"swap", bind(&ClientCommandProcessor::swap, this, _1)},
     {"respawnInWorld", bind(&ClientCommandProcessor::respawnInWorld, this, _1)},
-    {"render", bind(&ClientCommandProcessor::render, this, _1)}
+    {"render", bind(&ClientCommandProcessor::render, this, _1)},
+    // sb2: F14 demo / testing helper
+    {"scriptpane", bind(&ClientCommandProcessor::scriptPane, this, _1)}
   };
 }
 
@@ -468,6 +470,19 @@ String ClientCommandProcessor::respawnInWorld(String const& argumentsString) {
 }
 
 // Hardcoded render command, future version will write to the clipboard and possibly be implemented in Lua
+// sb2: /scriptpane [asset path] opens a ScriptPane config, e.g. the F14
+// canvas layer demo. Admin only, because ScriptPane Lua has player access.
+String ClientCommandProcessor::scriptPane(String const& argumentsString) {
+  if (!adminCommandAllowed())
+    return "You must be an admin to use this command.";
+  auto arguments = m_parser.tokenizeToStringList(argumentsString);
+  String path = arguments.empty() ? String("/interface/opensb/canvaslayerdemo/canvaslayerdemo.config") : arguments.at(0);
+  if (!Root::singleton().assets()->assetExists(path))
+    return strf("No such asset: {}", path);
+  m_universeClient->mainPlayer()->interact(InteractAction(InteractActionType::ScriptPane, NullEntityId, path));
+  return strf("Opening script pane {}", path);
+}
+
 String ClientCommandProcessor::render(String const& path) {
   if (path.empty()) {
     return "Specify a path to render an image, or for worn armor: "

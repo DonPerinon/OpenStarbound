@@ -44,6 +44,7 @@ private:
   void displayVoiceSettings();
   void displayModBindings();
   void displayGraphics();
+  void displayScriptPane(String const& configPath);
 
   SliderBarWidgetPtr m_instrumentSlider;
   SliderBarWidgetPtr m_sfxSlider;
@@ -71,6 +72,8 @@ private:
   BindingsMenuPtr m_modBindingsMenu;
   KeybindingsMenuPtr m_keybindingsMenu;
   GraphicsMenuPtr m_graphicsMenu;
+  // Panes opened by the buttons listed in the config's "scriptPaneButtons", by pane config path
+  StringMap<PanePtr> m_scriptPanes;
   PaneManager* m_paneManager;
 };
 

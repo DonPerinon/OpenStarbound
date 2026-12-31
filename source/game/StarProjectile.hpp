@@ -88,6 +88,18 @@ public:
   float powerMultiplier() const;
   void setPowerMultiplier(float multiplier);
 
+  // sb2: F20 force fields.  Movement of the last step, damage for the field
+  // capacitor, and stopping the projectile at a field boundary (no damage
+  // sources from then on, dies with its reap actions at `point`).
+  Line2F sb2TravelLine() const;
+  float sb2FieldDamage() const;
+  void sb2FieldBlock(Vec2F const& point);
+  bool sb2FieldBlocked() const;
+  // Projectile config or parameter "sb2_field": {"ignore": true} passes
+  // every field, {"drain": 2.0} multiplies the capacitor drain (disruptor).
+  bool sb2FieldIgnore() const;
+  float sb2FieldDrainMultiplier() const;
+
   // If trackSource is true, then the projectile will (while the entity exists)
   // attempt to track the change in position of the parent entity and move
   // relative to it.
@@ -168,6 +180,7 @@ private:
   float m_timeToLive;
 
   Line2F m_travelLine;
+  bool m_sb2FieldBlocked = false;
   EntityId m_sourceEntity;
   bool m_trackSourceEntity;
   Vec2F m_lastEntityPosition;
