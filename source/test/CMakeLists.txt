@@ -44,6 +44,7 @@ SET (star_core_tests_SOURCES
       poly_test.cpp
       random_test.cpp
       rect_test.cpp
+      sb2_merchant_button_test.cpp
       serialization_test.cpp
       static_vector_test.cpp
       small_vector_test.cpp
