@@ -81,6 +81,7 @@ SET (star_game_tests_SOURCES
       item_test.cpp
       merchant_price_test.cpp
       mod_storage_test.cpp
+      sb2_mod_storage_limit_test.cpp
       root_test.cpp
       sb2_strings_test.cpp
       sb2_export_writer_test.cpp

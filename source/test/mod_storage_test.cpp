@@ -5,6 +5,14 @@
 
 using namespace Star;
 
+// sb2: the limit is configurable since F34, these tests keep the 4 MiB of
+// upstream OpenStarbound so they still check the behaviour it has.
+static ModStorage::Limits legacyLimits() {
+  ModStorage::Limits limits;
+  limits.defaultLimit = ModStorage::LegacyMaxModDataSize;
+  return limits;
+}
+
 TEST(ModStorageTest, SetGetRemove) {
   auto dir = File::temporaryDirectory();
   {
@@ -34,9 +42,9 @@ TEST(ModStorageTest, SetGetRemove) {
 TEST(ModStorageTest, SizeLimit) {
   auto dir = File::temporaryDirectory();
   {
-    ModStorage storage(File::relativeTo(dir, "modstorage"));
+    ModStorage storage(File::relativeTo(dir, "modstorage"), legacyLimits());
 
-    String half('x', ModStorage::MaxModDataSize / 2 - 100);
+    String half('x', ModStorage::LegacyMaxModDataSize / 2 - 100);
     storage.set("mod", "a", half);
     storage.set("mod", "b", half);
     // A third value does not fit, and the failed set changes nothing.
@@ -46,7 +54,7 @@ TEST(ModStorageTest, SizeLimit) {
 
     // Replacing a value counts the old size out, removing frees room.
     storage.set("mod", "a", "small");
-    storage.set("mod", "c", String('y', ModStorage::MaxModDataSize / 4));
+    storage.set("mod", "c", String('y', ModStorage::LegacyMaxModDataSize / 4));
     storage.set("mod", "b", Json());
     storage.set("mod", "d", half);
 
@@ -70,13 +78,13 @@ TEST(ModStorageTest, Persistence) {
     storage.set("mod", "c", 3);
   }
   {
-    ModStorage storage(path);
+    ModStorage storage(path, legacyLimits());
     EXPECT_EQ(storage.get("mod", "a"), Json("kept"));
     EXPECT_EQ(storage.get("mod", "b"), Json(2));
     EXPECT_EQ(storage.get("mod", "c"), Json(3));
 
     // The size of what was loaded counts towards the limit.
-    storage.set("mod", "big", String('x', ModStorage::MaxModDataSize - 100));
+    storage.set("mod", "big", String('x', ModStorage::LegacyMaxModDataSize - 100));
     EXPECT_THROW(storage.set("mod", "more", String('x', 200)), JsonException);
   }
   File::removeDirectoryRecursive(dir);
