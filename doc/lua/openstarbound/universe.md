@@ -112,6 +112,18 @@ arguments are forwarded as JSON values.
 
 ---
 
+#### `Maybe<String>, Maybe<String>` universe.writeExport(`String` name, `String` text)
+
+Writes `text` to `<storage>/sb2_exports/<name>.txt` and returns the full path of the file, or `nil` and an error
+message. Intended for exports that should outlive mod storage (sb2 chronicle export, fork row F9). The name is
+lowercased and reduced to `[a-z0-9_-]` (any other character becomes `_`, at most 64 characters); a name with no
+letter or digit is refused. Scripts cannot choose a directory or an extension. The text may be at most 2 MiB;
+a larger text is refused and nothing is written. An existing export with the same name is replaced through a
+temporary file and a rename. Available wherever the server `universe` table is (universe script contexts, the
+command processor, world threads); never on clients.
+
+---
+
 #### `bool` universe.sendPacket(`ConnectionId` clientId, `String` packetType, `Json` packetData)
 
 Sends a raw network packet to the specified client. See `world.sendPacket` for details on constructing packet payloads.
