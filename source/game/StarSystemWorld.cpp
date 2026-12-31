@@ -275,6 +275,10 @@ Json SystemWorld::systemObjectTypeConfig(String const& name) {
   return Root::singleton().assets()->json(strf("/system_objects.config:{}", name));
 }
 
+bool SystemWorld::systemObjectTypeExists(String const& name) {
+  return Root::singleton().assets()->json("/system_objects.config").contains(name);
+}
+
 Maybe<Vec2F> SystemWorld::systemLocationPosition(SystemLocation const& location) const {
   if (auto coordinate = location.maybe<CelestialCoordinate>()) {
     return planetPosition(*coordinate);

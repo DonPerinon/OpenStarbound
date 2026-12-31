@@ -64,6 +64,22 @@ Vec2F optVec2(Json const& json, String const& layer, String const& what, Vec2F d
   return vec2(json, layer, what);
 }
 
+// sb2: F14 hardening. Layer unit positions are kept in double so galaxy scale
+// coordinates (around 1e9) keep whole unit precision (float32 has a 64 unit
+// step there).
+Vec2D vec2d(Json const& json, String const& layer, String const& what) {
+  auto list = listOf(json, layer, what);
+  if (list.size() != 2)
+    layerFail(layer, strf("'{}' must be [x, y]", what));
+  return Vec2D(number(list[0], layer, what), number(list[1], layer, what));
+}
+
+Vec2D optVec2d(Json const& json, String const& layer, String const& what, Vec2D def = {}) {
+  if (json.isNull())
+    return def;
+  return vec2d(json, layer, what);
+}
+
 uint8_t paletteIndex(Json const& json, size_t paletteSize, String const& layer, String const& what) {
   if (paletteSize == 0)
     layerFail(layer, strf("'{}' needs a palette", what));
@@ -82,12 +98,33 @@ Vec2I dashOf(Json const& json, String const& layer, String const& what) {
   return dash;
 }
 
-int roundPx(double v) {
-  return (int)std::floor(v + 0.5);
+// sb2: F14 hardening. Every float -> int px conversion goes through here.
+// Out of range (or non finite) values raise instead of overflowing int32
+// (undefined behaviour that used to collapse every cell to zero width).
+int roundPx(double v, String const* layer, char const* what) {
+  double r = std::floor(v + 0.5);
+  if (!(r > -(double)CanvasLayerLimits::MaxPx && r < (double)CanvasLayerLimits::MaxPx)) {
+    String message = strf("{} maps to px {:.0f}, outside the supported range +-{} (2^30); "
+        "send positions relative to an anchor near the view or lower the scale", what, v, CanvasLayerLimits::MaxPx);
+    if (layer)
+      layerFail(*layer, message);
+    throw CanvasLayerException(strf("canvas layer: {}", message));
+  }
+  return (int)r;
 }
 
-Vec2I roundPx(Vec2F const& v, double scale) {
-  return Vec2I(roundPx((double)v[0] * scale), roundPx((double)v[1] * scale));
+int roundPx(double v, String const& layer, char const* what) {
+  return roundPx(v, &layer, what);
+}
+
+Vec2I roundPx(Vec2D const& v, Vec2D const& anchor, double scale, String const* layer, char const* what) {
+  return Vec2I(roundPx((v[0] - anchor[0]) * scale, layer, what), roundPx((v[1] - anchor[1]) * scale, layer, what));
+}
+
+Vec2I shiftPx(CanvasLayerTransform const& t, Vec2D const& anchor, String const* layer) {
+  double s = t.scale;
+  return Vec2I(roundPx((double)t.offset[0] - (t.origin[0] - anchor[0]) * s, layer, "transform.origin"),
+      roundPx((double)t.offset[1] - (t.origin[1] - anchor[1]) * s, layer, "transform.origin"));
 }
 
 int sgn(int v) {
@@ -151,7 +188,7 @@ CanvasLayerTransform CanvasLayerTransform::fromJson(Json const& json, String con
   if (!json.isType(Json::Type::Object))
     layerFail(layerName, "transform must be a table { origin = {x, y}, scale = n, offset = {x, y} }");
   CanvasLayerTransform t = base;
-  t.origin = optVec2(json.get("origin", {}), layerName, "transform.origin", base.origin);
+  t.origin = optVec2d(json.get("origin", {}), layerName, "transform.origin", base.origin);
   t.offset = optVec2(json.get("offset", {}), layerName, "transform.offset", base.offset);
   if (json.contains("scale")) {
     double scale = number(json.get("scale"), layerName, "transform.scale");
@@ -162,16 +199,16 @@ CanvasLayerTransform CanvasLayerTransform::fromJson(Json const& json, String con
   return t;
 }
 
-Vec2I CanvasLayerTransform::shift() const {
-  return Vec2I(roundPx((double)offset[0] - (double)origin[0] * scale), roundPx((double)offset[1] - (double)origin[1] * scale));
+Vec2I CanvasLayerTransform::shift(Vec2D const& anchor) const {
+  return shiftPx(*this, anchor, nullptr);
 }
 
-Vec2I CanvasLayerTransform::absolutePx(Vec2F const& units) const {
-  return roundPx(units, scale);
+Vec2I CanvasLayerTransform::absolutePx(Vec2D const& units, Vec2D const& anchor) const {
+  return roundPx(units, anchor, scale, nullptr, "position");
 }
 
-Vec2I CanvasLayerTransform::toCanvasPx(Vec2F const& units) const {
-  return absolutePx(units) + shift();
+Vec2I CanvasLayerTransform::toCanvasPx(Vec2D const& units, Vec2D const& anchor) const {
+  return absolutePx(units, anchor) + shift(anchor);
 }
 
 CanvasLayerSpec CanvasLayerSpec::fromJson(Json const& json, String const& name) {
@@ -211,11 +248,11 @@ CanvasLayerSpec CanvasLayerSpec::fromJson(Json const& json, String const& name) 
     if (!cellsJson.isType(Json::Type::Object))
       layerFail(name, "cells must be a table");
     Cells cells;
-    cells.origin = optVec2(cellsJson.get("origin", {}), name, "cells.origin");
+    cells.origin = optVec2d(cellsJson.get("origin", {}), name, "cells.origin");
     double size = number(cellsJson.get("size", 1), name, "cells.size");
     if (size <= 0.0)
       layerFail(name, strf("cells.size {} must be > 0", size));
-    cells.size = (float)size;
+    cells.size = size;
     cells.w = (unsigned)integer(cellsJson.get("w", {}), name, "cells.w", 1, (int)CanvasLayerLimits::MaxCells);
     cells.h = (unsigned)integer(cellsJson.get("h", {}), name, "cells.h", 1, (int)CanvasLayerLimits::MaxCells);
     checkLimit(name, "cells (w*h)", (size_t)cells.w * cells.h, CanvasLayerLimits::MaxCells);
@@ -296,7 +333,7 @@ CanvasLayerSpec CanvasLayerSpec::fromJson(Json const& json, String const& name) 
   checkLimit(name, "rings", rings.size(), CanvasLayerLimits::MaxRings);
   for (auto const& r : rings) {
     Ring ring;
-    ring.at = vec2(r.get("at", {}), name, "ring.at");
+    ring.at = vec2d(r.get("at", {}), name, "ring.at");
     ring.r = integer(r.get("r", {}), name, "ring.r", 0, CanvasLayerLimits::MaxRingRadius);
     ring.color = paletteIndex(r.get("color", {}), paletteSize, name, "ring.color");
     if (auto o = r.get("outline", {}))
@@ -309,8 +346,8 @@ CanvasLayerSpec CanvasLayerSpec::fromJson(Json const& json, String const& name) 
   checkLimit(name, "lines", lines.size(), CanvasLayerLimits::MaxLines);
   for (auto const& l : lines) {
     Line line;
-    line.from = vec2(l.get("from", {}), name, "line.from");
-    line.to = vec2(l.get("to", {}), name, "line.to");
+    line.from = vec2d(l.get("from", {}), name, "line.from");
+    line.to = vec2d(l.get("to", {}), name, "line.to");
     line.color = paletteIndex(l.get("color", {}), paletteSize, name, "line.color");
     line.width = integer(l.get("width", 1), name, "line.width", 1, CanvasLayerLimits::MaxLineWidth);
     line.dash = dashOf(l.get("dash", {}), name, "line.dash");
@@ -347,7 +384,7 @@ CanvasLayerSpec CanvasLayerSpec::fromJson(Json const& json, String const& name) 
     if (!s.get("image", {}).isType(Json::Type::String))
       layerFail(name, "sprite.image must be an asset path");
     sprite.image = s.getString("image");
-    sprite.at = vec2(s.get("at", {}), name, "sprite.at");
+    sprite.at = vec2d(s.get("at", {}), name, "sprite.at");
     sprite.offset = optVec2(s.get("offset", {}), name, "sprite.offset");
     spec.sprites.append(std::move(sprite));
   }
@@ -356,7 +393,7 @@ CanvasLayerSpec CanvasLayerSpec::fromJson(Json const& json, String const& name) 
   checkLimit(name, "labels", labels.size(), CanvasLayerLimits::MaxLabels);
   for (auto const& l : labels) {
     Label label;
-    label.at = vec2(l.get("at", {}), name, "label.at");
+    label.at = vec2d(l.get("at", {}), name, "label.at");
     label.offset = optVec2(l.get("offset", {}), name, "label.offset");
     auto labelLines = listOf(l.get("lines", {}), name, "label.lines");
     if (labelLines.empty())
@@ -377,6 +414,27 @@ CanvasLayerSpec CanvasLayerSpec::fromJson(Json const& json, String const& name) 
         label.boxBorder = paletteIndex(list[1], paletteSize, name, "label.box");
     }
     spec.labels.append(std::move(label));
+  }
+
+  // sb2: F14 hardening. Anchor = first position of the spec, so a layer drawn
+  // in galaxy coordinates rasterises relative to its own content instead of
+  // relative to (0, 0). Small coordinates keep (0, 0) so existing layers
+  // render bit identically.
+  Maybe<Vec2D> first;
+  if (spec.cells)
+    first = spec.cells->origin;
+  else if (!spec.rings.empty())
+    first = spec.rings[0].at;
+  else if (!spec.lines.empty())
+    first = spec.lines[0].from;
+  else if (!spec.sprites.empty())
+    first = spec.sprites[0].at;
+  else if (!spec.labels.empty())
+    first = spec.labels[0].at;
+  if (first) {
+    double const freeRange = CanvasLayerLimits::AnchorFreeRange;
+    if (std::abs((*first)[0]) > freeRange || std::abs((*first)[1]) > freeRange)
+      spec.anchor = Vec2D(std::floor((*first)[0]), std::floor((*first)[1]));
   }
 
   return spec;
@@ -461,6 +519,23 @@ bool canvasLayerDashOn(size_t i, Vec2I const& dash) {
   return (i % (size_t)(dash[0] + dash[1])) < (size_t)dash[0];
 }
 
+void canvasLayerCheckRange(CanvasLayerSpec const& spec, CanvasLayerTransform const& transform, String const& name, bool checkItems) {
+  Vec2D const anchor = spec.anchor;
+  shiftPx(transform, anchor, &name);
+  if (!checkItems)
+    return;
+  double const s = transform.scale;
+  for (auto const& sprite : spec.sprites)
+    roundPx(sprite.at, anchor, s, &name, "sprite.at");
+  for (auto const& label : spec.labels)
+    roundPx(label.at, anchor, s, &name, "label.at");
+  // Dots run along lines; the line end points bound them.
+  for (auto const& line : spec.lines) {
+    roundPx(line.from, anchor, s, &name, "line.from");
+    roundPx(line.to, anchor, s, &name, "line.to");
+  }
+}
+
 CanvasLayerRaster rasterizeCanvasLayer(CanvasLayerSpec const& spec, float scale, String const& name) {
   if (!(scale > 0.0f) || !std::isfinite(scale))
     layerFail(name, strf("raster scale {} must be > 0", scale));
@@ -469,17 +544,20 @@ CanvasLayerRaster rasterizeCanvasLayer(CanvasLayerSpec const& spec, float scale,
   CanvasLayerRaster raster;
   raster.scale = scale;
   double s = scale;
+  Vec2D const anchor = spec.anchor;
 
-  // Column / row px edges of the cell grid.
+  // Column / row px edges of the cell grid (anchor relative, the anchor is
+  // subtracted in double before scaling).
   List<int> xs, ys;
   if (spec.cells) {
     auto const& c = *spec.cells;
     xs.resize(c.w + 1);
     ys.resize(c.h + 1);
+    double const ox = c.origin[0] - anchor[0], oy = c.origin[1] - anchor[1];
     for (unsigned i = 0; i <= c.w; ++i)
-      xs[i] = roundPx(((double)c.origin[0] + (double)i * c.size) * s);
+      xs[i] = roundPx((ox + (double)i * c.size) * s, name, "cells");
     for (unsigned j = 0; j <= c.h; ++j)
-      ys[j] = roundPx(((double)c.origin[1] + (double)j * c.size) * s);
+      ys[j] = roundPx((oy + (double)j * c.size) * s, name, "cells");
   }
 
   struct LinePx {
@@ -488,8 +566,8 @@ CanvasLayerRaster rasterizeCanvasLayer(CanvasLayerSpec const& spec, float scale,
   };
   List<LinePx> linePx;
   for (auto const& line : spec.lines) {
-    double ax = line.from[0] * s, ay = line.from[1] * s;
-    double bx = line.to[0] * s, by = line.to[1] * s;
+    double ax = (line.from[0] - anchor[0]) * s, ay = (line.from[1] - anchor[1]) * s;
+    double bx = (line.to[0] - anchor[0]) * s, by = (line.to[1] - anchor[1]) * s;
     double dx = bx - ax, dy = by - ay;
     double len = std::sqrt(dx * dx + dy * dy);
     bool visible = true;
@@ -504,7 +582,7 @@ CanvasLayerRaster rasterizeCanvasLayer(CanvasLayerSpec const& spec, float scale,
         by -= uy * line.trim;
       }
     }
-    linePx.append({Vec2I(roundPx(ax), roundPx(ay)), Vec2I(roundPx(bx), roundPx(by)), visible});
+    linePx.append({Vec2I(roundPx(ax, name, "line"), roundPx(ay, name, "line")), Vec2I(roundPx(bx, name, "line"), roundPx(by, name, "line")), visible});
   }
 
   // Bounds in absolute px, max exclusive.
@@ -515,7 +593,7 @@ CanvasLayerRaster rasterizeCanvasLayer(CanvasLayerSpec const& spec, float scale,
   if (spec.cells)
     addBounds(RectI(xs.first(), ys.first(), xs.last(), ys.last()));
   for (auto const& ring : spec.rings) {
-    Vec2I c = roundPx(ring.at, s);
+    Vec2I c = roundPx(ring.at, anchor, s, &name, "ring.at");
     int rr = ring.r + 1;
     addBounds(RectI(c[0] - rr, c[1] - rr, c[0] + rr + 1, c[1] + rr + 1));
   }
@@ -632,7 +710,7 @@ CanvasLayerRaster rasterizeCanvasLayer(CanvasLayerSpec const& spec, float scale,
   }
 
   for (auto const& ring : spec.rings) {
-    Vec2I c = roundPx(ring.at, s);
+    Vec2I c = roundPx(ring.at, anchor, s, &name, "ring.at");
     auto pixels = canvasLayerCirclePixels(ring.r);
     if (ring.outline && ring.r > 0) {
       Vec4B oc = pal[*ring.outline];
@@ -709,6 +787,7 @@ void CanvasLayerStore::setLayer(String const& name, Json const& specJson) {
     layer.transform = CanvasLayerTransform::fromJson(t, name, layer.transform);
   if (layer.spec.hasRaster())
     layer.raster = rasterizeCanvasLayer(layer.spec, layer.transform.scale, name);
+  canvasLayerCheckRange(layer.spec, layer.transform, name);
   layer.revision = m_nextRevision++;
   // Commit only after everything succeeded.
   m_layers[name] = std::move(layer);
@@ -717,7 +796,11 @@ void CanvasLayerStore::setLayer(String const& name, Json const& specJson) {
 void CanvasLayerStore::setTransform(String const& name, Json const& transformJson) {
   Layer& layer = get(name);
   auto transform = CanvasLayerTransform::fromJson(transformJson, name, layer.transform);
-  if (transform.scale != layer.transform.scale && layer.spec.hasRaster()) {
+  bool const scaleChanged = transform.scale != layer.transform.scale;
+  // Check before anything is committed: a failing transform leaves the layer
+  // as it was.
+  canvasLayerCheckRange(layer.spec, transform, name, scaleChanged);
+  if (scaleChanged && layer.spec.hasRaster()) {
     auto raster = rasterizeCanvasLayer(layer.spec, transform.scale, name);
     layer.raster = std::move(raster);
     layer.revision = m_nextRevision++;

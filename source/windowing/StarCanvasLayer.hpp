@@ -41,15 +41,30 @@ struct CanvasLayerLimits {
   // Total raster area cap (64 MiB RGBA). Beyond this the layer scale is too
   // large for the content and setLayer / setLayerTransform raise an error.
   static size_t const MaxRasterPixels = 4096 * 4096;
+  // sb2: F14 hardening. Every layer unit -> px conversion is range checked:
+  // a px value (relative to the layer anchor, see CanvasLayerSpec::anchor)
+  // must lie strictly inside +-MaxPx, otherwise the call raises a
+  // CanvasLayerException naming the layer, the item and the value instead of
+  // overflowing int32. MaxPx leaves headroom so absolute + shift still fits.
+  static int const MaxPx = 1 << 30;
+  // Specs whose first position lies within +-AnchorFreeRange units keep the
+  // anchor at (0, 0) (bit identical to the pre hardening behaviour); beyond it
+  // the anchor is the first position rounded to whole units.
+  static int const AnchorFreeRange = 1 << 16;
 };
 
 // sb2: Per layer transform. Layer units -> canvas px:
-//   px = round(u * scale) + round(offset - origin * scale)
+//   px = round((u - anchor) * scale) + round(offset - (origin - anchor) * scale)
 // i.e. "origin" is the layer point that lands on canvas px "offset". The
 // translation is rounded once per layer, so all items of a layer move together
 // in whole interface px and the raster never has to be rebuilt on pan.
+// "anchor" is fixed per spec (CanvasLayerSpec::anchor); positions and origin
+// are doubles and the anchor is subtracted in double before any rounding, so
+// galaxy scale coordinates (around 1e9) keep whole unit precision. Every
+// conversion is range checked (CanvasLayerLimits::MaxPx) and throws
+// CanvasLayerException instead of overflowing.
 struct CanvasLayerTransform {
-  Vec2F origin = Vec2F(0, 0);
+  Vec2D origin = Vec2D(0, 0);
   float scale = 1.0f;
   Vec2F offset = Vec2F(0, 0);
 
@@ -57,12 +72,12 @@ struct CanvasLayerTransform {
   static CanvasLayerTransform fromJson(Json const& json, String const& layerName);
   static CanvasLayerTransform fromJson(Json const& json, String const& layerName, CanvasLayerTransform const& base);
 
-  // Whole px translation applied to the absolute raster grid.
-  Vec2I shift() const;
-  // Absolute (untranslated) px of a layer point at this scale.
-  Vec2I absolutePx(Vec2F const& units) const;
+  // Whole px translation applied to the anchor relative raster grid.
+  Vec2I shift(Vec2D const& anchor = Vec2D()) const;
+  // Anchor relative (untranslated) px of a layer point at this scale.
+  Vec2I absolutePx(Vec2D const& units, Vec2D const& anchor = Vec2D()) const;
   // Final canvas px of a layer point.
-  Vec2I toCanvasPx(Vec2F const& units) const;
+  Vec2I toCanvasPx(Vec2D const& units, Vec2D const& anchor = Vec2D()) const;
 };
 
 struct CanvasLayerSpec {
@@ -76,8 +91,8 @@ struct CanvasLayerSpec {
   };
 
   struct Cells {
-    Vec2F origin;
-    float size = 1.0f;
+    Vec2D origin;
+    double size = 1.0;
     unsigned w = 0;
     unsigned h = 0;
     // Row major, row 0 is the lowest y (y up, like canvas coordinates).
@@ -88,7 +103,7 @@ struct CanvasLayerSpec {
   };
 
   struct Ring {
-    Vec2F at;
+    Vec2D at;
     int r;              // interface px
     uint8_t color;
     Maybe<uint8_t> outline;
@@ -96,8 +111,8 @@ struct CanvasLayerSpec {
   };
 
   struct Line {
-    Vec2F from;
-    Vec2F to;
+    Vec2D from;
+    Vec2D to;
     uint8_t color;
     int width;
     Vec2I dash;
@@ -115,12 +130,12 @@ struct CanvasLayerSpec {
 
   struct Sprite {
     String image;
-    Vec2F at;
+    Vec2D at;
     Vec2F offset;       // interface px, sprite is centred on at + offset
   };
 
   struct Label {
-    Vec2F at;
+    Vec2D at;
     Vec2F offset;       // interface px, top-left of the box relative to at
     List<pair<String, uint8_t>> lines;
     Maybe<uint8_t> boxFill;
@@ -137,6 +152,11 @@ struct CanvasLayerSpec {
   List<Label> labels;
   unsigned fontSize = 8;
   String font;
+  // sb2: F14 hardening. Reference point (layer units) subtracted from every
+  // position before scaling; see CanvasLayerTransform and
+  // CanvasLayerLimits::AnchorFreeRange. Derived from the spec, not set by
+  // scripts.
+  Vec2D anchor;
 
   // Throws CanvasLayerException with the layer name on any schema or limit
   // violation.
@@ -147,8 +167,8 @@ struct CanvasLayerSpec {
 
 struct CanvasLayerRaster {
   Image image;
-  // Absolute px (see CanvasLayerTransform::absolutePx) of the image's lower
-  // left pixel.
+  // Anchor relative px (see CanvasLayerTransform::absolutePx) of the image's
+  // lower left pixel.
   Vec2I origin;
   float scale = 0.0f;
   int64_t micros = 0;
@@ -156,7 +176,8 @@ struct CanvasLayerRaster {
 
 // Rasterises cells, borders, rings and lines at the given scale. Dots, sprites
 // and labels are drawn per frame by the widget and are not part of the raster.
-// Returns an empty image when the layer has nothing to rasterise.
+// Returns an empty image when the layer has nothing to rasterise. Throws
+// CanvasLayerException when a position does not fit the px range at this scale.
 CanvasLayerRaster rasterizeCanvasLayer(CanvasLayerSpec const& spec, float scale, String const& layerName);
 
 // Primitive helpers (exposed for tests).
@@ -167,6 +188,11 @@ List<Vec2I> canvasLayerLinePixels(Vec2I a, Vec2I b);
 List<Vec2I> canvasLayerCirclePixels(int r);
 // True if step i of a {on, off} dash pattern is drawn.
 bool canvasLayerDashOn(size_t i, Vec2I const& dash);
+// sb2: F14 hardening. Checks that the transform shift and every non raster
+// item (sprites, labels) fit the px range; throws CanvasLayerException with
+// the layer name, the item and the value. Raster items are checked by
+// rasterizeCanvasLayer. checkItems = false checks the shift only (pan).
+void canvasLayerCheckRange(CanvasLayerSpec const& spec, CanvasLayerTransform const& transform, String const& layerName, bool checkItems = true);
 
 // sb2: Retained layer storage of one canvas (pure, no GPU state). The widget
 // keeps textures keyed by layer name and revision.

@@ -46,6 +46,14 @@ px = round(u * scale) + round(offset - origin * scale)
 
 so `origin` is the layer point shown at canvas px `offset` (for example the camera centre and the canvas centre). Rounding is done once per layer, so every item of a layer moves together in whole interface px. Raises an error for an unknown layer. A scale change re-rasterises the layer and can hit the raster size limit (error).
 
+**Precision and range.** Positions (`cells.origin`, `at`, `from`, `to`) and `transform.origin` are kept as 64 bit doubles, so galaxy scale coordinates (around 10^9) keep whole unit precision. Each layer has an internal anchor: the first position of the spec (`cells.origin`, else the first ring, line, sprite or label), rounded down to whole units, or `{0, 0}` when that position lies within ±65536 units. The engine actually computes
+
+```
+px = round((u - anchor) * scale) + round(offset - (origin - anchor) * scale)
+```
+
+with the subtraction done in double before scaling. For layers near `{0, 0}` this is exactly the formula above. Every resulting pixel value (anchor relative, and the translation) must lie strictly inside ±2^30 (1073741824). A value outside raises a Lua error naming the layer, the item (`cells`, `ring.at`, `line`, `sprite.at`, `label.at`, `transform.origin`) and the value; it never wraps or collapses silently. In practice: keep one layer's content within ~2^30 px of its first position at the largest scale you use, and keep `transform.origin` within the same distance of the content. Sending positions relative to an anchor near the camera (as the SB2 galaxy map does) is still the cheapest option. `layerStats(name).anchor` shows the anchor.
+
 #### `void` canvas:setLayerVisible(`String` name, `bool` visible)
 
 Hidden layers cost nothing per frame. Raises an error for an unknown layer.
@@ -60,7 +68,7 @@ Returns the names in draw order.
 
 #### `Json` canvas:layerStats(`String` name)
 
-Diagnostics: `rasterSize`, `rasterOrigin`, `rasterScale`, `rasterMicros` (CPU raster time of the last rebuild), `tiles` (GPU textures), `visible`, `z` and `drawMicros` (CPU time of all layers of this canvas in the last frame). Returns `nil` for an unknown layer.
+Diagnostics: `rasterSize`, `rasterOrigin` (anchor relative px), `anchor` (layer units), `rasterScale`, `rasterMicros` (CPU raster time of the last rebuild), `tiles` (GPU textures), `visible`, `z` and `drawMicros` (CPU time of all layers of this canvas in the last frame). Returns `nil` for an unknown layer.
 
 ---
 

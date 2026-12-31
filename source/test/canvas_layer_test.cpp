@@ -96,19 +96,98 @@ TEST(CanvasLayerTest, CirclePixels) {
 
 TEST(CanvasLayerTest, TransformRounding) {
   CanvasLayerTransform t;
-  t.origin = Vec2F(10.0f, 20.0f);
+  t.origin = Vec2D(10.0, 20.0);
   t.scale = 3.0f;
   t.offset = Vec2F(197.0f, 160.5f);
   EXPECT_EQ(t.shift(), Vec2I(167, 101));
-  EXPECT_EQ(t.toCanvasPx(Vec2F(10.0f, 20.0f)), Vec2I(197, 161));
-  EXPECT_EQ(t.toCanvasPx(Vec2F(10.2f, 20.0f)), Vec2I(198, 161));
-  EXPECT_EQ(t.absolutePx(Vec2F(-0.5f, 0.1f)), Vec2I(-1, 0)); // -1.5 rounds to -1 (half up)
+  EXPECT_EQ(t.toCanvasPx(Vec2D(10.0, 20.0)), Vec2I(197, 161));
+  EXPECT_EQ(t.toCanvasPx(Vec2D(10.2, 20.0)), Vec2I(198, 161));
+  EXPECT_EQ(t.absolutePx(Vec2D(-0.5, 0.1)), Vec2I(-1, 0)); // -1.5 rounds to -1 (half up)
 
   auto parsed = CanvasLayerTransform::fromJson(JsonObject{{"scale", 2}}, "x", t);
   EXPECT_EQ(parsed.origin, t.origin);
   EXPECT_EQ(parsed.scale, 2.0f);
   EXPECT_NE(errorOf([] { CanvasLayerTransform::fromJson(JsonObject{{"scale", 0}}, "x"); }).find("transform.scale"), NPos);
   EXPECT_NE(errorOf([] { CanvasLayerTransform::fromJson(JsonObject{{"origin", JsonArray{1}}}, "x"); }).find("origin"), NPos);
+}
+
+// sb2: F14 hardening. Galaxy coordinates around -9e8 at scale 3 used to
+// overflow int32 in roundPx (undefined behaviour, every cell collapsed to zero
+// width without an error).
+TEST(CanvasLayerTest, LargeCoordinatesRenderAtTheRightPixel) {
+  double const gx = -892964345.0;
+  CanvasLayerStore store;
+  ByteArray data(4, 1);
+  Json cells = JsonObject{{"origin", JsonArray{gx, 100}}, {"size", 1}, {"w", 4}, {"h", 1}, {"data", base64Encode(data)}};
+  Json spec = basicSpec()
+    .set("cells", cells)
+    .set("sprites", JsonArray{JsonObject{{"image", "/x.png"}, {"at", JsonArray{gx + 3, 101}}}})
+    .set("labels", JsonArray{JsonObject{{"at", JsonArray{gx - 1, 99}}, {"lines", JsonArray{JsonArray{"L", 1}}}}})
+    .set("transform", JsonObject{{"origin", JsonArray{gx + 2, 100}}, {"scale", 3}, {"offset", JsonArray{200, 100}}});
+  store.setLayer("galaxy", spec);
+  auto layer = store.layer("galaxy");
+  ASSERT_TRUE(layer);
+  EXPECT_EQ(layer->spec.anchor, Vec2D(gx, 100));
+  EXPECT_EQ(layer->spec.cells->origin[0], gx); // no float32 rounding (would be -892964352)
+
+  // 4 cells of 3x3 px each, not collapsed.
+  auto const& raster = layer->raster;
+  EXPECT_EQ(raster.image.size(), Vec2U(12, 3));
+  for (int i = 0; i < 12; ++i)
+    EXPECT_EQ(px(raster, raster.origin[0] + i, raster.origin[1] + 1), Vec4B(10, 20, 30, 255)) << i;
+
+  // canvas px = (u - origin) * scale + offset, exactly as for small numbers.
+  auto const& t = layer->transform;
+  Vec2D const anchor = layer->spec.anchor;
+  EXPECT_EQ(raster.origin + t.shift(anchor), Vec2I(194, 100));
+  EXPECT_EQ(t.toCanvasPx(layer->spec.sprites[0].at, anchor), Vec2I(203, 103));
+  EXPECT_EQ(t.toCanvasPx(layer->spec.labels[0].at, anchor), Vec2I(191, 97));
+
+  // Pan far away along the galaxy: still exact, no re-raster.
+  auto rev = layer->revision;
+  store.setTransform("galaxy", JsonObject{{"origin", JsonArray{gx - 1000.5, 100}}});
+  EXPECT_EQ(store.layer("galaxy")->revision, rev);
+  EXPECT_EQ(raster.origin + store.layer("galaxy")->transform.shift(anchor), Vec2I(200 + 3002, 100)); // 3001.5 rounds half up
+}
+
+TEST(CanvasLayerTest, OutOfRangePixelsRaiseInsteadOfOverflow) {
+  // Two items 1e9 units apart at scale 3 cannot share one int32 px grid.
+  Json spec = basicSpec().set("rings", JsonArray{
+    JsonObject{{"at", JsonArray{0, 0}}, {"r", 2}, {"color", 1}},
+    JsonObject{{"at", JsonArray{1e9, 0}}, {"r", 2}, {"color", 1}}
+  }).set("transform", JsonObject{{"scale", 3}});
+  CanvasLayerStore store;
+  String err = errorOf([&] { store.setLayer("far", spec); });
+  EXPECT_NE(err.find("'far'"), NPos) << err;
+  EXPECT_NE(err.find("ring.at"), NPos) << err;
+  EXPECT_NE(err.find("3000000000"), NPos) << err;
+  EXPECT_FALSE(store.layer("far"));
+
+  // Sprites and labels are checked at setLayer too (not first at draw time).
+  Json sprites = basicSpec().set("rings", JsonArray{JsonObject{{"at", JsonArray{0, 0}}, {"r", 1}, {"color", 1}}})
+    .set("sprites", JsonArray{JsonObject{{"image", "/x.png"}, {"at", JsonArray{-2e9, 0}}}});
+  err = errorOf([&] { store.setLayer("s", sprites); });
+  EXPECT_NE(err.find("sprite.at"), NPos) << err;
+
+  // A transform origin far from the content raises and leaves the layer as it was.
+  store.setLayer("near", basicSpec().set("rings", JsonArray{JsonObject{{"at", JsonArray{0, 0}}, {"r", 1}, {"color", 1}}}));
+  err = errorOf([&] { store.setTransform("near", JsonObject{{"origin", JsonArray{-892964345, 0}}, {"scale", 3}}); });
+  EXPECT_NE(err.find("transform.origin"), NPos) << err;
+  EXPECT_EQ(store.layer("near")->transform.origin, Vec2D(0, 0));
+  EXPECT_EQ(store.layer("near")->transform.scale, 1.0f);
+
+  // Same in the spec's own transform.
+  err = errorOf([&] { store.setLayer("near", basicSpec().set("rings", JsonArray{JsonObject{{"at", JsonArray{0, 0}}, {"r", 1}, {"color", 1}}})
+    .set("transform", JsonObject{{"origin", JsonArray{1e12, 0}}})); });
+  EXPECT_NE(err.find("transform.origin"), NPos) << err;
+
+  // The bare transform helpers throw too (no layer name), never overflow.
+  CanvasLayerTransform t;
+  t.origin = Vec2D(-892964345.0, 0);
+  t.scale = 3.0f;
+  EXPECT_THROW(t.shift(), CanvasLayerException);
+  EXPECT_THROW(t.absolutePx(Vec2D(1e10, 0)), CanvasLayerException);
+  EXPECT_EQ(t.toCanvasPx(Vec2D(-892964345.0 + 10, 0), Vec2D(-892964345.0, 0)), Vec2I(30, 0));
 }
 
 TEST(CanvasLayerTest, CellsFillCheckerAndBorders) {
@@ -233,7 +312,7 @@ TEST(CanvasLayerTest, StoreLifecycleAndLimits) {
   store.setTransform("a", JsonObject{{"scale", 3}});
   EXPECT_NE(store.layer("a")->revision, rev);
   EXPECT_EQ(store.layer("a")->raster.image.size(), Vec2U(6, 6));
-  EXPECT_EQ(store.layer("a")->transform.origin, Vec2F(5, 5));
+  EXPECT_EQ(store.layer("a")->transform.origin, Vec2D(5, 5));
 
   // Replacing keeps transform and visibility, and the position in draw order.
   store.setVisible("a", false);

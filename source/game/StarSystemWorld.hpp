@@ -100,6 +100,9 @@ public:
 
   SystemObjectConfig systemObjectConfig(String const& name, Uuid const& uuid) const;
   static Json systemObjectTypeConfig(String const& typeName);
+  // sb2: F50. True if /system_objects.config defines the type (false e.g.
+  // after the mod that added it was uninstalled).
+  static bool systemObjectTypeExists(String const& typeName);
 
 protected:
   Vec3I m_location;

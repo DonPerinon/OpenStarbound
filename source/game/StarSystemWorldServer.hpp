@@ -50,6 +50,12 @@ public:
   bool triggeredStorage();
   Json diskStore();
 
+  // sb2: F50. Raw disk stores of saved objects whose type is unknown to the
+  // loaded assets. They are skipped at load (not simulated, not sent to
+  // clients) and written back unchanged by diskStore(), so reinstalling the
+  // mod that defined the type restores them.
+  JsonArray const& unknownObjects() const;
+
 private:
   struct ClientNetVersions {
     HashMap<Uuid, uint64_t> ships;
@@ -80,6 +86,7 @@ private:
   HashMap<ConnectionId, ClientNetVersions> m_clientNetVersions;
   HashMap<ConnectionId, Uuid> m_clientShips;
   HashMap<Uuid, SystemObjectPtr> m_objects;
+  JsonArray m_unknownObjects;
   HashMap<Uuid, SystemClientShipPtr> m_ships;
   // client ID and flight start position
   List<ConnectionId> m_shipFlights;

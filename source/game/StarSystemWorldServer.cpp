@@ -25,6 +25,20 @@ SystemWorldServer::SystemWorldServer(Json const& diskStore, ClockConstPtr univer
   m_location = jsonToVec3I(diskStore.get("location"));
 
   for (auto objectStore : diskStore.getArray("objects")) {
+    // sb2: F50. An object whose type is no longer defined (its mod was
+    // uninstalled) used to throw here, and UniverseServer then renamed the
+    // whole system file to *.fail and regenerated the system, losing every
+    // object in it. Skip just that object and keep its raw store, so it is
+    // saved back and returns when the type is known again. Anything else
+    // malformed (no name, bad uuid, bad fields of a known type) still throws.
+    String typeName = objectStore.getString("name");
+    if (!systemObjectTypeExists(typeName)) {
+      Logger::warn("SystemWorldServer: skipping system object {} of unknown type '{}' in system {}; "
+          "its data is kept in the system file and restored once the type is defined again",
+          objectStore.getString("uuid", "<no uuid>"), typeName, m_location);
+      m_unknownObjects.append(objectStore);
+      continue;
+    }
     auto object = make_shared<SystemObject>(this, objectStore);
     m_objects.set(object->uuid(), object);
   }
@@ -303,10 +317,17 @@ bool SystemWorldServer::triggeredStorage() {
   return store;
 }
 
+JsonArray const& SystemWorldServer::unknownObjects() const {
+  return m_unknownObjects;
+}
+
 Json SystemWorldServer::diskStore() {
   JsonArray storedObjects;
   for (auto o : m_objects)
     storedObjects.append(o.second->diskStore());
+  // sb2: F50, unknown types are written back verbatim (see constructor).
+  for (auto const& o : m_unknownObjects)
+    storedObjects.append(o);
 
   JsonObject store;
   store.set("location", jsonFromVec3I(m_location));

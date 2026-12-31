@@ -180,6 +180,7 @@ Json CanvasWidget::layerStats(String const& name) const {
   return JsonObject{
     {"rasterSize", jsonFromVec2U(layer->raster.image.size())},
     {"rasterOrigin", jsonFromVec2I(layer->raster.origin)},
+    {"anchor", JsonArray{layer->spec.anchor[0], layer->spec.anchor[1]}},
     {"rasterScale", layer->raster.scale},
     {"rasterMicros", layer->raster.micros},
     {"tiles", tiles},
@@ -231,7 +232,7 @@ void CanvasWidget::renderLayer(Vec2F const& renderingOffset, String const& name,
         gpu.sprites.append(AssetPath::split(sprite.image));
     }
 
-    Vec2I const shift = layer.transform.shift();
+    Vec2I const shift = layer.transform.shift(spec.anchor);
 
     // Raster tiles: pan is only this translation.
     Vec2F const rasterMin = Vec2F(layer.raster.origin + shift);
@@ -248,7 +249,7 @@ void CanvasWidget::renderLayer(Vec2F const& renderingOffset, String const& name,
       auto const& line = spec.lines[dot.line];
       float t = dot.t + dot.speed * now;
       t -= std::floor(t);
-      Vec2I p = layer.transform.toCanvasPx(line.from + (line.to - line.from) * t);
+      Vec2I p = layer.transform.toCanvasPx(line.from + (line.to - line.from) * (double)t, spec.anchor);
       Vec2F pos = Vec2F(p) + renderingOffset;
       if (gpu.dotSprites[i].basePath.empty()) {
         float half = (float)(dot.size / 2);
@@ -263,7 +264,7 @@ void CanvasWidget::renderLayer(Vec2F const& renderingOffset, String const& name,
 
     for (size_t i = 0; i < spec.sprites.size(); ++i) {
       auto const& sprite = spec.sprites[i];
-      Vec2F pos = Vec2F(layer.transform.toCanvasPx(sprite.at)) + sprite.offset + renderingOffset;
+      Vec2F pos = Vec2F(layer.transform.toCanvasPx(sprite.at, spec.anchor)) + sprite.offset + renderingOffset;
       Vec2F texSize = Vec2F(context.textureSize(gpu.sprites[i]));
       Vec2F ll = Vec2F(Vec2I::floor(pos - texSize / 2.0f));
       RectF rect = RectF::withSize(ll, texSize);
@@ -292,7 +293,7 @@ void CanvasWidget::renderLayer(Vec2F const& renderingOffset, String const& name,
       for (size_t i = 0; i < spec.labels.size(); ++i) {
         auto const& label = spec.labels[i];
         Vec2F size = gpu.labelSizes[i];
-        Vec2F topLeft = Vec2F(layer.transform.toCanvasPx(label.at)) + label.offset + renderingOffset;
+        Vec2F topLeft = Vec2F(layer.transform.toCanvasPx(label.at, spec.anchor)) + label.offset + renderingOffset;
         RectF box(topLeft[0], topLeft[1] - size[1], topLeft[0] + size[0], topLeft[1]);
         if (!box.intersects(canvasRect))
           continue;
