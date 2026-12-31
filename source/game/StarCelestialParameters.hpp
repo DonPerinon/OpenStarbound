@@ -38,6 +38,10 @@ public:
   VisitableWorldParametersConstPtr visitableParameters() const;
   void setVisitableParameters(VisitableWorldParametersPtr const& newVisitableParameters);
 
+  // sb2: F47 celestial flags.  Sets one key of the json parameters; a null
+  // value removes it.
+  void setParameter(String const& name, Json const& value);
+
 private:
   CelestialCoordinate m_coordinate;
   uint64_t m_seed;

@@ -1,4 +1,6 @@
 #include "StarUniverseServer.hpp"
+#include "StarWorldEnvironment.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarAiDatabase.hpp"
 #include "StarAssets.hpp"
 #include "StarBiomeDatabase.hpp"
@@ -17,6 +19,7 @@
 #include "StarTcp.hpp"
 #include "StarTeamManager.hpp"
 #include "StarUniverseServerLuaBindings.hpp"
+#include "StarUniverseBroadcast.hpp"
 #include "StarCelestialLuaBindings.hpp"
 #include "StarVersioningDatabase.hpp"
 
@@ -38,6 +41,7 @@ UniverseServer::UniverseServer(String const& storageDir, bool const& isLocal)
       m_workerPool("UniverseServerWorkerPool"),
       m_clients(MinClientConnectionId, MaxClientConnectionId) {
   m_isLocal = isLocal;
+  Sb2ScriptTiming::configureFromRoot(); // sb2: F18
   
   String const LockFile = "universe.lock";
   
@@ -549,6 +553,26 @@ bool UniverseServer::updatePlanetType(CelestialCoordinate const& coordinate, Str
   return false;
 }
 
+bool UniverseServer::updatePlanetEnvironment(CelestialCoordinate const& coordinate, Json const& mirror) {
+  RecursiveMutexLocker locker(m_mainLock);
+
+  if (coordinate.isNull() || !m_celestialDatabase->coordinateValid(coordinate))
+    return false;
+  auto celestialParameters = m_celestialDatabase->parameters(coordinate);
+  if (!celestialParameters)
+    return false;
+  if (!WorldEnvironment::applyMirror(*celestialParameters, mirror)) {
+    Logger::warn("[SB2] environment: celestial entry {} has no matching visitable parameters, mirror skipped", coordinate);
+    return false;
+  }
+  m_celestialDatabase->updateParameters(coordinate, *celestialParameters);
+
+  ReadLocker clientsLocker(m_clientsLock);
+  for (auto clientId : m_clients.keys())
+    m_connectionServer->sendPackets(clientId, {make_shared<PlanetTypeUpdatePacket>(coordinate)});
+  return true;
+}
+
 bool UniverseServer::setWeather(CelestialCoordinate const& coordinate, String const& weatherName, bool force) {
   RecursiveMutexLocker locker(m_mainLock);
 
@@ -971,9 +995,12 @@ void UniverseServer::processPlanetTypeChanges() {
       if (auto world = getWorld(worldId)) {
         locker.unlock();
         auto newPlanetType = world->pullNewPlanetType();
+        auto environmentMirror = world->pullEnvironmentMirror();
         locker.lock();
         if (newPlanetType)
           updatePlanetType(*celestialWorldId, newPlanetType->first, newPlanetType->second);
+        if (environmentMirror)
+          updatePlanetEnvironment(*celestialWorldId, *environmentMirror);
       }
     }
   }
@@ -2062,8 +2089,11 @@ void UniverseServer::packetsReceived(UniverseConnectionServer*, ConnectionId cli
         }
       } else if (auto universeMessageResponse = as<UniverseMessageResponse>(packet)) {
         RecursiveMutexLocker messageLocker(m_messageLock);
-        if (!m_universeMessageResponses.contains(universeMessageResponse->uuid))
-          Logger::warn("UniverseServer: UniverseMessageResponse received for unknown context [{}]!", universeMessageResponse->uuid.hex());
+        if (!m_universeMessageResponses.contains(universeMessageResponse->uuid)) {
+          // Clients without broadcast support answer broadcasts anyway; those answers are expected and ignored.
+          if (!isUniverseBroadcastUuid(universeMessageResponse->uuid))
+            Logger::warn("UniverseServer: UniverseMessageResponse received for unknown context [{}]!", universeMessageResponse->uuid.hex());
+        }
         else {
           auto response = m_universeMessageResponses.take(universeMessageResponse->uuid).second;
           messageLocker.unlock();
@@ -3192,6 +3222,80 @@ RpcPromise<Json> UniverseServer::sendUniverseMessage(ConnectionId const& connect
       return pair.first;
     }
     return RpcPromise<Json>::createFailed("Client does not exist");
+  }
+}
+
+size_t UniverseServer::universeBroadcastMaxBytes() const {
+  auto config = Root::singleton().assets()->json("/universe_server.config");
+  return config.optUInt("broadcastMaxBytes").value(DefaultUniverseBroadcastMaxBytes);
+}
+
+bool UniverseServer::clientSupportsUniverseBroadcast(ConnectionId clientId) const {
+  ReadLocker clientsLocker(m_clientsLock);
+  if (auto client = m_clients.value(clientId))
+    return Star::clientSupportsUniverseBroadcast(client->netRules());
+  return false;
+}
+
+size_t UniverseServer::broadcastUniverseMessage(String const& message, JsonArray const& args) {
+  if (auto error = validateUniverseBroadcast(message, args, universeBroadcastMaxBytes())) {
+    Logger::error("UniverseServer: universe.broadcast rejected: {}", *error);
+    return 0;
+  }
+
+  List<ConnectionId> targets;
+  size_t skipped = 0;
+  {
+    ReadLocker clientsLocker(m_clientsLock);
+    for (auto const& p : m_clients) {
+      if (Star::clientSupportsUniverseBroadcast(p.second->netRules()))
+        targets.append(p.first);
+      else
+        ++skipped;
+    }
+  }
+
+  size_t sent = 0;
+  for (auto clientId : targets) {
+    try {
+      m_connectionServer->sendPackets(clientId, {make_shared<UniverseMessage>(clientId, message, args, universeBroadcastUuid())});
+      ++sent;
+    } catch (UniverseConnectionException const& e) {
+      // Client disconnected between the snapshot and the send.
+      Logger::debug("UniverseServer: universe.broadcast '{}' not sent to client {}: {}", message, clientId, e.what());
+    }
+  }
+  if (skipped)
+    Logger::debug("UniverseServer: universe.broadcast '{}' skipped {} client(s) without OpenStarbound protocol {}+", message, skipped, UniverseMessageMinProtocolVersion);
+  return sent;
+}
+
+bool UniverseServer::sendUniverseMessageToClient(ConnectionId clientId, String const& message, JsonArray const& args) {
+  if (auto error = validateUniverseBroadcast(message, args, universeBroadcastMaxBytes())) {
+    Logger::error("UniverseServer: universe.sendToClient rejected: {}", *error);
+    return false;
+  }
+
+  {
+    ReadLocker clientsLocker(m_clientsLock);
+    auto client = m_clients.value(clientId);
+    if (!client) {
+      Logger::warn("UniverseServer: universe.sendToClient '{}': client {} does not exist", message, clientId);
+      return false;
+    }
+    if (!Star::clientSupportsUniverseBroadcast(client->netRules())) {
+      Logger::warn("UniverseServer: universe.sendToClient '{}': client {} has protocol {}, needs OpenStarbound protocol {}+",
+          message, clientId, client->netRules().version(), UniverseMessageMinProtocolVersion);
+      return false;
+    }
+  }
+
+  try {
+    m_connectionServer->sendPackets(clientId, {make_shared<UniverseMessage>(clientId, message, args, universeBroadcastUuid())});
+    return true;
+  } catch (UniverseConnectionException const& e) {
+    Logger::warn("UniverseServer: universe.sendToClient '{}' not sent to client {}: {}", message, clientId, e.what());
+    return false;
   }
 }
 

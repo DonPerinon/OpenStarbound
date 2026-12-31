@@ -65,17 +65,23 @@ void EntityMap::addEntity(EntityPtr entity) {
   if (entityId == NullEntityId)
     throw EntityMapException::format("Null entity id in EntityMap::addEntity");
 
-  if (uniqueId && m_uniqueMap.hasLeftValue(*uniqueId))
-    throw EntityMapException::format("Duplicate entity unique id ({}) on entity id ({}) in EntityMap::addEntity", *uniqueId, entityId);
+  // sb2: a duplicate unique id (e.g. two saved entities that both took the same id) used to throw here,
+  // which failed the whole sector load and disconnected the player. Keep the entity, leave it out of the
+  // unique id index, and log it so the world stays playable.
+  bool duplicateUniqueId = uniqueId && m_uniqueMap.hasLeftValue(*uniqueId);
+  if (duplicateUniqueId)
+    Logger::error("EntityMap: duplicate entity unique id ({}) on entity id ({}) in addEntity; entity kept without a unique id index entry (already held by entity {})",
+        *uniqueId, entityId, m_uniqueMap.getRight(*uniqueId));
 
   m_spatialMap.set(entityId, m_geometry.splitRect(boundBox, position), std::move(entity));
-  if (uniqueId)
+  if (uniqueId && !duplicateUniqueId)
     m_uniqueMap.add(*uniqueId, entityId);
 }
 
 EntityPtr EntityMap::removeEntity(EntityId entityId) {
   if (auto entity = m_spatialMap.remove(entityId)) {
     m_uniqueMap.removeRight(entityId);
+    m_duplicateUniqueIdLogged.remove(entityId);
     return entity.take();
   }
   return {};
@@ -112,8 +118,13 @@ void EntityMap::updateAllEntities(EntityCallback const& callback, function<bool(
     auto uniqueId = entity->uniqueId();
     if (uniqueId) {
       if (auto existingEntityId = m_uniqueMap.maybeRight(*uniqueId)) {
-        if (entityId != *existingEntityId)
-          throw EntityMapException::format("Duplicate entity unique id on entity ids ({}) and ({})", *existingEntityId, entityId);
+        if (entityId != *existingEntityId) {
+          // sb2: see addEntity; the newer holder stays out of the index instead of stopping the world thread
+          if (m_duplicateUniqueIdLogged.add(entityId))
+            Logger::error("EntityMap: duplicate entity unique id ({}) on entity ids ({}) and ({}); the second one is not indexed",
+                *uniqueId, *existingEntityId, entityId);
+          m_uniqueMap.removeRight(entityId);
+        }
       } else {
         m_uniqueMap.removeRight(entityId);
         m_uniqueMap.add(*uniqueId, entityId);

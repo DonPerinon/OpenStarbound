@@ -2,6 +2,9 @@
 #include "StarJsonExtra.hpp"
 #include "StarLuaGameConverters.hpp"
 #include "StarUniverseServer.hpp"
+#include "StarExportWriter.hpp"
+#include "StarRoot.hpp"
+#include "StarLogging.hpp"
 
 namespace Star {
 
@@ -100,9 +103,35 @@ LuaCallbacks LuaBindings::makeUniverseServerCallbacks(UniverseServer* universe) 
   callbacks.registerCallback("sendUniverseMessage", [universe](ConnectionId const& connection, String const& message, LuaVariadic<Json> args) -> RpcPromise<Json> {
     return universe->sendUniverseMessage(connection,message,JsonArray::from(std::move(args)));
   });
-  
+
+  // Fire-and-forget messages to OpenStarbound clients, delivered to their universe
+  // client script contexts and to the main player's message handlers.
+  callbacks.registerCallback("broadcast", [universe](String const& message, LuaVariadic<Json> args) -> size_t {
+    return universe->broadcastUniverseMessage(message, JsonArray::from(std::move(args)));
+  });
+  callbacks.registerCallback("sendToClient", [universe](ConnectionId clientId, String const& message, LuaVariadic<Json> args) -> bool {
+    return universe->sendUniverseMessageToClient(clientId, message, JsonArray::from(std::move(args)));
+  });
+  callbacks.registerCallback("clientSupportsBroadcast", [universe](ConnectionId clientId) -> bool {
+    return universe->clientSupportsUniverseBroadcast(clientId);
+  });
+
   callbacks.registerCallback("connectionId", [universe]() {
     return ServerConnectionId;
+  });
+
+  // sb2 F9: plain text export into <storage>/sb2_exports/<name>.txt (name reduced to [a-z0-9_-], 2 MiB limit).
+  // Returns the full path, or nil and an error message; never throws into Lua.
+  callbacks.registerCallback("writeExport", [](String const& name, String const& text) -> LuaTupleReturn<Maybe<String>, Maybe<String>> {
+    try {
+      String directory = Root::singleton().toStoragePath(ExportWriter::DirectoryName);
+      String path = ExportWriter::write(directory, name, text);
+      Logger::info("UniverseServer: wrote export {} ({} bytes)", path, text.utf8Size());
+      return LuaTupleReturn<Maybe<String>, Maybe<String>>{Maybe<String>(path), Maybe<String>()};
+    } catch (ExportWriterException const& e) {
+      Logger::warn("UniverseServer: export refused: {}", e.what());
+      return LuaTupleReturn<Maybe<String>, Maybe<String>>{Maybe<String>(), Maybe<String>(String(e.what()))};
+    }
   });
 
   return callbacks;

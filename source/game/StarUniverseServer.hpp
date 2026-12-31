@@ -112,6 +112,10 @@ public:
   bool unbanUuid(String const& uuidString);
 
   bool updatePlanetType(CelestialCoordinate const& coordinate, String const& newType, String const& weatherBiome);
+  // sb2: F47 mirror of a world's runtime environment (effects, airless,
+  // weather pool, primary biome, sb2 celestial flags) into the celestial
+  // database; clients get PlanetTypeUpdatePacket to drop their cache.
+  bool updatePlanetEnvironment(CelestialCoordinate const& coordinate, Json const& mirror);
 
   bool setWeather(CelestialCoordinate const& coordinate, String const& weatherName, bool force = false);
 
@@ -124,6 +128,15 @@ public:
   void passMessage(Universe::Message&& message) override;
   
   RpcPromise<Json> sendUniverseMessage(ConnectionId const& connectionId, String const& message, JsonArray const& args = {}) override;
+
+  // Fire-and-forget universe messages to clients (see StarUniverseBroadcast.hpp).
+  // Only OpenStarbound clients (protocol >= 18) receive them; legacy clients are skipped.
+  // broadcastUniverseMessage returns the number of clients the message was sent to,
+  // sendUniverseMessageToClient whether it was sent. Rejections are logged.
+  size_t broadcastUniverseMessage(String const& message, JsonArray const& args);
+  bool sendUniverseMessageToClient(ConnectionId clientId, String const& message, JsonArray const& args);
+  bool clientSupportsUniverseBroadcast(ConnectionId clientId) const;
+  size_t universeBroadcastMaxBytes() const;
   
   Maybe<ChainableJsonMessageResponse> receiveMessage(String const& message, bool const& local, JsonArray const& args) override;
   

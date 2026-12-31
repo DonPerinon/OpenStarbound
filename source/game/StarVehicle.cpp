@@ -1,4 +1,5 @@
 #include "StarVehicle.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarDataStreamExtra.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarConfigLuaBindings.hpp"
@@ -272,7 +273,13 @@ void Vehicle::update(float dt, uint64_t) {
 
   if (isMaster()) {
     m_movementController.tickMaster(dt);
+    // sb2: F18 script update timing
+    int64_t sb2Start = Sb2ScriptTiming::begin(world(), m_scriptComponent.updateReady());
     m_scriptComponent.update(m_scriptComponent.updateDt(dt));
+    if (sb2Start)
+      Sb2ScriptTiming::end(sb2Start, world(), this, [&]() {
+          return Sb2ScriptStats::EntityInfo{"vehicle", name(), Sb2ScriptTiming::joinScripts(m_scriptComponent.scripts())};
+        });
 
     eraseWhere(m_aliveMasterConnections, [](auto& p) {
         return p.second.tick(GlobalTimestep);

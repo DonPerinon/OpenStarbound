@@ -1,9 +1,17 @@
 #include "StarWorldServer.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarLogging.hpp"
+#include "StarTime.hpp"
 #include "StarIterator.hpp"
 #include "StarDataStreamExtra.hpp"
 #include "StarBiome.hpp"
 #include "StarWireProcessor.hpp"
+#include "StarPowerGrid.hpp"
+#include "StarPowerGridLuaBindings.hpp"
+#include "StarFluidGrid.hpp"
+#include "StarFluidGridLuaBindings.hpp"
+#include "StarForceField.hpp"
+#include "StarForceFieldLuaBindings.hpp"
 #include "StarWireEntity.hpp"
 #include "StarWorldImpl.hpp"
 #include "StarWorldGeneration.hpp"
@@ -19,10 +27,13 @@
 #include "StarPlayer.hpp"
 #include "StarEntityFactory.hpp"
 #include "StarBiomeDatabase.hpp"
+#include "StarStatusEffectDatabase.hpp"
 #include "StarLiquidTypes.hpp"
 #include "StarFallingBlocksAgent.hpp"
 #include "StarWarpTargetEntity.hpp"
 #include "StarUniverseSettings.hpp"
+#include "StarMonster.hpp"
+#include "StarNpc.hpp"
 #include "StarUniverseServer.hpp"
 #include "StarUniverseServerLuaBindings.hpp"
 #include "StarCelestialLuaBindings.hpp"
@@ -176,6 +187,12 @@ void WorldServer::initLua(UniverseServer* universe) {
     }
 
     m_scriptContexts.set(p.first, scriptComponent);
+    // sb2: F17 world level grid queries (networks, networkInfo, setClass, fuelConsumed)
+    scriptComponent->addCallbacks("powerGrid", LuaBindings::makePowerGridCallbacks(this, NullEntityId));
+    // sb2: F19 world level fluid network queries
+    scriptComponent->addCallbacks("fluidGrid", LuaBindings::makeFluidGridCallbacks(this, nullptr));
+    // sb2: F20 world level force field queries
+    scriptComponent->addCallbacks("forceField", LuaBindings::makeForceFieldCallbacks(this, NullEntityId));
     scriptComponent->init(this);
   }
 }
@@ -1001,12 +1018,45 @@ void WorldServer::update(float dt) {
       return a->entityType() < b->entityType();
     });
 
+  // sb2: F18 script update timing, one tick of this world
+  if (Sb2ScriptTiming::enabled())
+    Sb2ScriptTiming::tick(m_worldId);
+
+  // sb2: F20 force fields: after the entities moved, before damage is
+  // resolved, so a blocked projectile never deals damage behind the field.
+  if (m_fieldManager && m_fieldManager->size() > 0)
+    updateFields(dt, toRemove);
+
   for (auto& pair : m_scriptContexts)
     pair.second->update(pair.second->updateDt(dt));
 
   updateDamage(dt);
   if (shouldRunThisStep("wiringUpdate"))
     m_wireProcessor->process();
+
+  // sb2: F17 power grid step, after the wiring pass so networks are loaded
+  // together.  Frequency from fidelity "powerGridUpdate" (default once a
+  // second at 60 steps/s); the solver uses the real elapsed time.
+  if (m_powerGrid && m_powerGrid->enabled()) {
+    m_powerGridElapsed += dt;
+    Vec2U timing = jsonToVec2U(m_fidelityConfig.opt("powerGridUpdate").value(JsonArray{60, 7}));
+    if (timing[0] > 0 && (m_currentStep + timing[1]) % timing[0] == 0) {
+      updatePowerGrid(m_powerGridElapsed);
+      m_powerGridElapsed = 0.0;
+    }
+  }
+
+  // sb2: F19 fluid network step.  Frequency from fidelity "fluidUpdate"
+  // (default twice a second at 60 steps/s); the graph is rebuilt only when
+  // a node was added, removed or switched.
+  if (m_fluidGrid && m_fluidGrid->enabled()) {
+    m_fluidGridElapsed += dt;
+    Vec2U timing = jsonToVec2U(m_fidelityConfig.opt("fluidUpdate").value(JsonArray{30, 11}));
+    if (timing[0] > 0 && (m_currentStep + timing[1]) % timing[0] == 0) {
+      updateFluidGrid(m_fluidGridElapsed);
+      m_fluidGridElapsed = 0.0;
+    }
+  }
 
   m_sky->update(dt);
 
@@ -1068,6 +1118,7 @@ void WorldServer::update(float dt) {
 
   for (EntityId entityId : toRemove)
     removeEntity(entityId, true);
+  dispatchEntityDeaths();
 
   for (auto const& uuid : m_entityMessagePromises.keys()) {
     if (auto clientInfo = m_clientInfo.value(m_entityMessagePromises[uuid].first)) {
@@ -1105,6 +1156,353 @@ void WorldServer::update(float dt) {
 
 WorldGeometry WorldServer::geometry() const {
   return m_geometry;
+}
+
+// sb2: F17 native power grid glue
+
+PowerGridPtr const& WorldServer::powerGrid() const {
+  return m_powerGrid;
+}
+
+bool WorldServer::registerPowerNode(EntityId entityId, Json const& config, Object* self) {
+  if (!m_powerGrid || !m_powerGrid->enabled())
+    return false;
+  Object* object = self;
+  if (!object) {
+    if (auto found = get<Object>(entityId))
+      object = found.get();
+  }
+  if (!object)
+    return false;
+
+  PowerNodeRegistration reg;
+  String type = config.getString("type", "");
+  reg.type = PowerNodeTypeNames.maybeLeft(type).value(PowerNodeType::Unknown);
+  reg.objectName = object->name();
+  auto isNumber = [](Json const& j) { return j.isType(Json::Type::Float) || j.isType(Json::Type::Int); };
+  auto requiredPower = object->configValue("isn_requiredPower", 0.0);
+  reg.requiredPower = config.getDouble("requiredPower", isNumber(requiredPower) ? requiredPower.toDouble() : 0.0);
+  reg.capacity = config.getDouble("capacity", 0.0);
+  reg.stored = config.getDouble("stored", 0.0);
+  reg.conductive = config.getBool("conductive", true);
+  reg.chargeOrder = config.getInt("chargeOrder", 0);
+  auto colonyTags = object->configValue("colonyTags", JsonArray());
+  if (colonyTags.isType(Json::Type::Array)) {
+    for (auto const& tag : colonyTags.iterateArray()) {
+      if (tag.isType(Json::Type::String))
+        reg.colonyTags.append(tag.toString());
+    }
+  }
+  auto sb2Grid = object->configValue("sb2_grid", Json());
+  if (sb2Grid.isType(Json::Type::Object)) {
+    auto cls = sb2Grid.get("class", Json());
+    if (cls.isType(Json::Type::String))
+      reg.classOverride = cls.toString();
+    auto order = sb2Grid.get("order", Json());
+    if (isNumber(order))
+      reg.order = (int)order.toInt();
+    auto chargeOrder = sb2Grid.get("chargeOrder", Json());
+    if (isNumber(chargeOrder))
+      reg.chargeOrder = (int)chargeOrder.toInt();
+  }
+  m_powerGrid->addNode(entityId, reg, m_currentTime);
+  return true;
+}
+
+bool WorldServer::setPowerNodeClass(EntityId entityId, String const& className, int order) {
+  if (!m_powerGrid || !m_powerGrid->enabled())
+    return false;
+  auto object = get<Object>(entityId);
+  if (!object || !m_powerGrid->setClass(entityId, className, order))
+    return false;
+  auto current = object->configValue("sb2_grid", JsonObject());
+  JsonObject sb2Grid = current.isType(Json::Type::Object) ? current.toObject() : JsonObject();
+  sb2Grid["v"] = 1;
+  sb2Grid["class"] = className;
+  sb2Grid["order"] = order;
+  object->setConfigParameter("sb2_grid", sb2Grid);
+  return true;
+}
+
+void WorldServer::removePowerNode(EntityId entityId) {
+  if (!m_powerGrid || !m_powerGrid->hasNode(entityId))
+    return;
+  if (auto stored = m_powerGrid->batteryStored(entityId)) {
+    if (auto object = get<Object>(entityId))
+      object->callScript("sb2_powerGridSync", {*stored});
+  }
+  m_powerGrid->removeNode(entityId);
+}
+
+void WorldServer::updatePowerGrid(double elapsed) {
+  auto start = Time::monotonicMicroseconds();
+
+  // Topology from the object wires.  Links to positions without a loaded
+  // wire entity make the network partial.
+  List<PowerNodeTopology> topology;
+  for (auto id : m_powerGrid->nodeIds()) {
+    auto object = get<Object>(id);
+    if (!object) {
+      m_powerGrid->removeNode(id);
+      continue;
+    }
+    PowerNodeTopology t;
+    t.entityId = id;
+    t.position = object->tilePosition();
+    for (auto direction : {WireDirection::Input, WireDirection::Output}) {
+      size_t count = object->nodeCount(direction);
+      for (size_t i = 0; i < count; ++i) {
+        for (auto const& connection : object->connectionsForNode({direction, i}))
+          t.links.append(connection.entityLocation);
+      }
+    }
+    topology.append(std::move(t));
+  }
+  HashSet<Vec2I> nodePositions;
+  for (auto const& t : topology)
+    nodePositions.add(t.position);
+  for (auto& t : topology) {
+    for (auto const& link : t.links) {
+      if (nodePositions.contains(link))
+        continue;
+      // Not a grid node: a non power object (ignored, as in FU) if its
+      // sector is loaded, otherwise the network is only partly loaded.
+      // WireProcessor drops connections it cannot load, so this is rare.
+      auto sector = m_worldStorage->sectorForPosition(link);
+      if (!sector || m_worldStorage->sectorLoadLevel(*sector) != SectorLoadLevel::Loaded)
+        t.missingNeighbor = true;
+    }
+  }
+  m_powerGrid->setTopology(std::move(topology));
+  m_powerGrid->solve(m_currentTime, elapsed);
+
+  for (auto const& sync : m_powerGrid->takeBatterySyncs()) {
+    if (auto object = get<Object>(sync.first))
+      object->callScript("sb2_powerGridSync", {sync.second});
+  }
+
+  auto micros = Time::monotonicMicroseconds() - start;
+  LogMap::set(strf("server_{}_power_grid", m_worldId), strf("{} nodes, {} networks, {} us", m_powerGrid->nodeIds().size(), m_powerGrid->networkCount(), micros));
+}
+
+// sb2: F19 native fluid network glue
+
+FluidGridPtr const& WorldServer::fluidGrid() const {
+  return m_fluidGrid;
+}
+
+bool WorldServer::registerFluidNode(Object& object, Json const& config) {
+  if (!m_fluidGrid || !m_fluidGrid->enabled())
+    return false;
+  if (!config.isType(Json::Type::Object)) {
+    Logger::error("[SB2] fluid: object '{}' has a non object fluid node config, not registered", object.name());
+    return false;
+  }
+
+  FluidNodeRegistration reg;
+  String type = config.getString("type", "");
+  auto nodeType = FluidNodeTypeNames.maybeLeft(type);
+  if (!nodeType) {
+    Logger::error("[SB2] fluid: object '{}' has unknown fluid node type '{}', not registered", object.name(), type);
+    return false;
+  }
+  reg.type = *nodeType;
+  reg.objectName = object.name();
+  auto isNumber = [](Json const& j) { return j.isType(Json::Type::Float) || j.isType(Json::Type::Int); };
+  if (isNumber(config.get("tier", Json())))
+    reg.tier = (int)config.getInt("tier");
+  if (isNumber(config.get("rate", Json())))
+    reg.rate = config.getDouble("rate");
+  reg.capacity = config.getDouble("capacity", 0.0);
+  reg.conductive = config.getBool("conductive", true);
+  reg.persist = config.getBool("persist", reg.type == FluidNodeType::Tank);
+  reg.fluid = config.getString("fluid", "");
+  reg.content = config.getDouble("content", 0.0);
+
+  // Saved state on the object wins over the registration (the object was
+  // unloaded or broken with retainObjectParametersInItem).
+  auto state = object.configValue("sb2_fluid_state", Json());
+  if (state.isType(Json::Type::Object)) {
+    auto version = state.optInt("v").value(0);
+    if (version != 1) {
+      // No silent corruption: leave the node out and keep the saved state.
+      Logger::error("[SB2] fluid: object '{}' at {} has sb2_fluid_state v {}, expected 1; node not registered, state kept", object.name(), object.tilePosition(), version);
+      return false;
+    }
+    reg.fluid = state.getString("fluid", "");
+    reg.content = state.getDouble("amount", 0.0);
+  }
+
+  for (auto const& space : object.spaces())
+    reg.spaces.append(m_geometry.xwrap(object.tilePosition() + space));
+  if (reg.spaces.empty())
+    reg.spaces.append(m_geometry.xwrap(object.tilePosition()));
+
+  try {
+    m_fluidGrid->addNode(object.entityId(), reg);
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] fluid: object '{}' not registered: {}", object.name(), outputException(e, false));
+    return false;
+  }
+  return true;
+}
+
+void WorldServer::syncFluidNode(EntityId entityId) {
+  if (!m_fluidGrid || !m_fluidGrid->hasNode(entityId))
+    return;
+  auto object = get<Object>(entityId);
+  if (!object)
+    return;
+  if (auto content = m_fluidGrid->nodeContent(entityId)) {
+    writeFluidState(*object, content->first, content->second);
+    m_fluidGrid->markSynced(entityId);
+  }
+}
+
+void WorldServer::removeFluidNode(Object& object) {
+  if (!m_fluidGrid || !m_fluidGrid->hasNode(object.entityId()))
+    return;
+  auto before = object.configValue("sb2_fluid_state", Json());
+  if (auto content = m_fluidGrid->removeNode(object.entityId())) {
+    // Write only when it differs from what the object already carries, so
+    // unloading untouched pipes does not dirty their parameters.
+    bool same = before.isType(Json::Type::Object)
+        && before.getString("fluid", "") == content->first
+        && std::fabs(before.getDouble("amount", 0.0) - content->second) < 1e-6;
+    bool nothing = before.isNull() && content->second <= 1e-6;
+    if (!same && !nothing)
+      writeFluidState(object, content->first, content->second);
+  }
+}
+
+void WorldServer::writeFluidState(Object& object, String const& fluid, double amount) {
+  object.setConfigParameter("sb2_fluid_state", JsonObject{{"v", 1}, {"fluid", amount > 1e-6 ? fluid : String()}, {"amount", amount > 1e-6 ? amount : 0.0}});
+}
+
+void WorldServer::updateFluidGrid(double elapsed) {
+  auto start = Time::monotonicMicroseconds();
+  m_fluidGrid->update(elapsed);
+  for (auto const& sync : m_fluidGrid->takeSyncs()) {
+    if (auto object = get<Object>(sync.entityId))
+      writeFluidState(*object, sync.fluid, sync.content);
+  }
+  auto micros = Time::monotonicMicroseconds() - start;
+  LogMap::set(strf("server_{}_fluid_grid", m_worldId), strf("{} nodes, {} networks, {} us", m_fluidGrid->nodeIds().size(), m_fluidGrid->networkCount(), micros));
+}
+
+// sb2: F20 force fields glue
+
+FieldManagerPtr const& WorldServer::fieldManager() const {
+  return m_fieldManager;
+}
+
+void WorldServer::setFieldManager(FieldManagerPtr fieldManager) {
+  m_fieldManager = std::move(fieldManager);
+}
+
+double WorldServer::fieldTime() const {
+  return m_currentTime;
+}
+
+void WorldServer::removeFieldsOwnedBy(EntityId entityId) {
+  if (m_fieldManager && m_fieldManager->size() > 0)
+    m_fieldManager->removeOwner(entityId);
+}
+
+Json WorldServer::absorbRemoteFieldHit(EntityId owner, JsonArray const& args) {
+  // Client predicted block of a client mastered projectile:
+  // [fieldId, damage, drainMultiplier, x, y].  Trust based (co-op), clamped.
+  if (!m_fieldManager || args.size() < 5)
+    return false;
+  FieldId id = (FieldId)args[0].toUInt();
+  if (m_fieldManager->owner(id) != owner)
+    return false;
+  double damage = clamp(args[1].toDouble(), 0.0, m_fieldManager->config().maxRemoteAbsorb);
+  double drain = clamp(args[2].toDouble(), 0.0, 10.0);
+  Vec2F point((float)args[3].toDouble(), (float)args[4].toDouble());
+  return m_fieldManager->absorb(id, damage, point, m_currentTime, drain) > 0.0;
+}
+
+void WorldServer::updateFields(float dt, List<EntityId>& toRemove) {
+  auto start = Time::monotonicMicroseconds();
+  auto& fields = *m_fieldManager;
+
+  fields.tickPower(dt, m_currentTime, [this](EntityId owner, double joules) -> Maybe<bool> {
+      if (!m_powerGrid || !m_powerGrid->enabled() || !m_powerGrid->hasNode(owner))
+        return {};
+      return m_powerGrid->request(owner, joules);
+    });
+
+  size_t checked = 0;
+  size_t blocked = 0;
+  size_t pushed = 0;
+  if (fields.hasOnlineFields()) {
+    HashSet<EntityId> seen;
+    List<ProjectilePtr> candidates;
+    for (auto const& region : fields.queryRegions(true)) {
+      m_entityMap->forEachEntity(region, [&](EntityPtr const& entity) {
+          if (entity->entityType() == EntityType::Projectile && entity->isMaster() && seen.add(entity->entityId()))
+            candidates.append(as<Projectile>(entity));
+        });
+    }
+    for (auto const& projectile : candidates) {
+      if (projectile->sb2FieldBlocked())
+        continue;
+      ++checked;
+      auto line = projectile->sb2TravelLine();
+      auto hit = fields.checkProjectile(projectile->getTeam(), line.min(), line.max());
+      if (!hit || projectile->sb2FieldIgnore())
+        continue;
+      bool wasDying = projectile->shouldDestroy();
+      fields.absorb(hit->field, projectile->sb2FieldDamage(), hit->point, m_currentTime, projectile->sb2FieldDrainMultiplier());
+      projectile->sb2FieldBlock(hit->point);
+      ++blocked;
+      if (fields.config().reapBlockedProjectiles) {
+        if (!wasDying)
+          toRemove.append(projectile->entityId());
+      } else {
+        removeEntity(projectile->entityId(), false);
+      }
+    }
+
+    seen.clear();
+    List<shared_ptr<ActorEntity>> actors;
+    for (auto const& region : fields.queryRegions(false)) {
+      m_entityMap->forEachEntity(region, [&](EntityPtr const& entity) {
+          auto type = entity->entityType();
+          if ((type == EntityType::Monster || type == EntityType::Npc) && entity->isMaster() && seen.add(entity->entityId())) {
+            if (auto actor = as<ActorEntity>(entity))
+              actors.append(std::move(actor));
+          }
+        });
+    }
+    for (auto const& actor : actors) {
+      auto movement = actor->movementController();
+      if (!movement)
+        continue;
+      RectF body = movement->localBoundBox();
+      float radius = max(body.width(), body.height()) / 2.0f;
+      if (auto push = fields.checkHostile(actor->getTeam(), movement->position(), movement->velocity(), radius)) {
+        movement->setPosition(push->position);
+        movement->setVelocity(push->velocity);
+        ++pushed;
+      }
+    }
+  }
+  fields.countProjectileCheck(checked);
+  fields.countPushed(pushed);
+
+  for (auto owner : fields.takeDirtyOwners(m_currentTime)) {
+    if (auto object = get<Object>(owner))
+      object->setScriptedAnimationParameter("sb2_fields", fields.replicaFor(owner));
+  }
+  for (auto const& event : fields.takeEvents()) {
+    if (auto object = get<Object>(event.owner))
+      object->callScript("sb2_fieldEvent", {m_luaRoot->luaEngine().luaFrom<Json>(event.event)});
+  }
+
+  auto micros = Time::monotonicMicroseconds() - start;
+  LogMap::set(strf("server_{}_fields", m_worldId), strf("{} fields, {} projectiles checked, {} blocked, {} pushed, {} us", fields.size(), checked, blocked, pushed, micros));
 }
 
 uint64_t WorldServer::currentStep() const {
@@ -1646,6 +2044,14 @@ void WorldServer::setPlanetType(String const& planetType, String const& primaryB
       setupWeatherDomains(true);
 
       m_newPlanetType = pair<String, String>{planetType, primaryBiomeName};
+
+      // sb2: F47.  The conversion is final: the snapshot of the old
+      // environment must not be restored onto the new planet type.
+      m_environmentState.original.reset();
+      m_environmentState.weatherBiome.reset();
+      // F22 merged into F47: also mirror effects, airless and primary biome.
+      if (m_environmentConfig.enabled && m_environmentConfig.mirrorPlanetType)
+        m_environmentMirrorPending = true;
     }
   }
 }
@@ -1669,6 +2075,157 @@ StringList WorldServer::weatherList() const {
 
 StringList WorldServer::weatherList(Vec2F const& position) const {
   return weatherAt(position)->weatherList();
+}
+
+WorldEnvironmentConfig const& WorldServer::environmentConfig() const {
+  return m_environmentConfig;
+}
+
+void WorldServer::setEnvironmentConfig(WorldEnvironmentConfig config) {
+  m_environmentConfig = std::move(config);
+}
+
+WorldEnvironmentState const& WorldServer::environmentState() const {
+  return m_environmentState;
+}
+
+Json WorldServer::environmentParameters() const {
+  auto parameters = m_worldTemplate->worldParameters();
+  if (!parameters)
+    return Json();
+  return WorldEnvironment::describe(*parameters, m_environmentState, m_environmentConfig.enabled);
+}
+
+Maybe<String> WorldServer::editEnvironment(function<Maybe<String>(VisitableWorldParameters&, WorldEnvironmentState&)> const& edit, bool snapshot) {
+  if (!m_environmentConfig.enabled)
+    return String("world environment changes are disabled (sb2_environment.config enabled=false)");
+  auto current = m_worldTemplate->worldParameters();
+  if (!current)
+    return String("this world has no visitable world parameters");
+
+  auto updated = WorldEnvironment::clone(current);
+  auto state = m_environmentState;
+  if (snapshot && !state.original)
+    state.original = WorldEnvironmentFields::capture(*current, state.weatherBiome);
+  if (auto error = edit(*updated, state))
+    return error;
+
+  bool changed = current->environmentStatusEffects != updated->environmentStatusEffects
+      || current->airless != updated->airless
+      || jsonFromWeightedPool<String>(current->weatherPool) != jsonFromWeightedPool<String>(updated->weatherPool);
+  if (changed)
+    applyWorldParameters(current, updated);
+  m_environmentState = std::move(state);
+  m_environmentMirrorPending = true;
+  return {};
+}
+
+void WorldServer::applyWorldParameters(VisitableWorldParametersConstPtr const& previous, VisitableWorldParametersPtr updated) {
+  bool airlessChanged = previous->airless != updated->airless;
+  bool weatherChanged = jsonFromWeightedPool<String>(previous->weatherPool) != jsonFromWeightedPool<String>(updated->weatherPool);
+
+  m_worldTemplate->setWorldParameters(updated);
+  for (auto const& pair : m_clientInfo)
+    pair.second->outgoingPackets.append(make_shared<WorldParametersUpdatePacket>(netStoreVisitableWorldParameters(updated)));
+
+  if (airlessChanged) {
+    // Same rule as setPlanetType: airless worlds have an atmosphereless sky.
+    // jumpTo keeps the sky's net state, so clients get the new parameters.
+    auto skyParameters = SkyParameters(m_worldTemplate->skyParameters(), updated);
+    m_worldTemplate->setSkyParameters(skyParameters);
+    if (m_sky) {
+      auto skyType = m_sky->type();
+      m_sky->jumpTo(skyParameters);
+      if (skyType == SkyType::Atmospheric || skyType == SkyType::Atmosphereless)
+        m_sky->setType(skyParameters.skyType);
+    }
+  }
+
+  if (weatherChanged)
+    setupWeatherDomains(true);
+}
+
+Maybe<String> WorldServer::setEnvironmentStatusEffects(StringList effects) {
+  auto statusEffects = Root::singleton().statusEffectDatabase();
+  auto error = WorldEnvironment::checkEffects(effects, m_environmentConfig.maxEffects, [&](String const& name) {
+      return statusEffects->isUniqueEffect(name);
+    });
+  if (error) {
+    Logger::warn("[SB2] environment: setEnvironmentStatusEffects on {} refused: {}", m_worldId, *error);
+    return error;
+  }
+  auto result = editEnvironment([&](VisitableWorldParameters& parameters, WorldEnvironmentState&) -> Maybe<String> {
+      parameters.environmentStatusEffects = effects;
+      return {};
+    });
+  if (!result)
+    Logger::info("[SB2] environment: {} status effects now [{}]", m_worldId, effects.join(", "));
+  return result;
+}
+
+Maybe<String> WorldServer::setAirless(bool airless) {
+  auto result = editEnvironment([&](VisitableWorldParameters& parameters, WorldEnvironmentState&) -> Maybe<String> {
+      parameters.airless = airless;
+      return {};
+    });
+  if (!result)
+    Logger::info("[SB2] environment: {} airless now {}", m_worldId, airless);
+  return result;
+}
+
+Maybe<String> WorldServer::setWeatherFromBiome(Maybe<String> const& biome) {
+  auto result = editEnvironment([&](VisitableWorldParameters& parameters, WorldEnvironmentState& state) -> Maybe<String> {
+      if (!biome) {
+        parameters.weatherPool = state.original->weatherPool;
+        state.weatherBiome = state.original->weatherBiome;
+        return {};
+      }
+      auto biomeDatabase = Root::singleton().biomeDatabase();
+      if (!biomeDatabase->biomeNames().contains(*biome))
+        return String(strf("unknown biome '{}'", *biome));
+      parameters.weatherPool = biomeDatabase->biomeWeathers(*biome, m_worldTemplate->worldSeed(), m_worldTemplate->threatLevel());
+      state.weatherBiome = *biome;
+      return {};
+    });
+  if (result)
+    Logger::warn("[SB2] environment: setWeatherFromBiome on {} refused: {}", m_worldId, *result);
+  else
+    Logger::info("[SB2] environment: {} weather pool now from biome {}", m_worldId, biome.value("<original>"));
+  return result;
+}
+
+Maybe<String> WorldServer::resetEnvironment() {
+  auto result = editEnvironment([&](VisitableWorldParameters& parameters, WorldEnvironmentState& state) -> Maybe<String> {
+      if (state.original) {
+        state.original->applyTo(parameters);
+        state.weatherBiome = state.original->weatherBiome;
+        state.original.reset();
+      }
+      return {};
+    }, false);
+  if (!result)
+    Logger::info("[SB2] environment: {} restored to its original environment", m_worldId);
+  return result;
+}
+
+Maybe<String> WorldServer::setCelestialFlag(String const& name, Json const& value) {
+  if (!name.beginsWith(m_environmentConfig.celestialFlagPrefix) || name.size() <= m_environmentConfig.celestialFlagPrefix.size())
+    return String(strf("celestial flag '{}' must start with '{}'", name, m_environmentConfig.celestialFlagPrefix));
+  return editEnvironment([&](VisitableWorldParameters&, WorldEnvironmentState& state) -> Maybe<String> {
+      state.celestialFlags[name] = value;
+      return {};
+    }, false);
+}
+
+Maybe<Json> WorldServer::pullEnvironmentMirror() {
+  if (!take(m_environmentMirrorPending))
+    return {};
+  if (!m_environmentConfig.enabled || !m_environmentConfig.mirrorToCelestial)
+    return {};
+  auto parameters = m_worldTemplate->worldParameters();
+  if (!parameters)
+    return {};
+  return WorldEnvironment::mirrorData(*parameters, m_environmentState);
 }
 
 Maybe<pair<String, String>> WorldServer::pullNewPlanetType() {
@@ -1802,6 +2359,60 @@ void WorldServer::init(bool firstTime) {
   m_tileGetterFunction = [&](Vec2I pos) -> ServerTile const& { return m_tileArray->tile(pos); };
   m_damageManager = make_shared<DamageManager>(this, ServerConnectionId);
   m_wireProcessor = make_shared<WireProcessor>(m_worldStorage);
+
+  // sb2: F17 native power grid.  Off unless /configs/sb2_grid.config says
+  // enabled; a broken config disables it loudly instead of guessing.
+  m_powerGridElapsed = 0.0;
+  try {
+    Json gridConfig;
+    if (assets->assetExists("/configs/sb2_grid.config"))
+      gridConfig = assets->json("/configs/sb2_grid.config");
+    m_powerGrid = make_shared<PowerGrid>(PowerGridConfig::fromJson(gridConfig));
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] grid: config /configs/sb2_grid.config rejected, engine grid disabled (FU mode): {}", outputException(e, false));
+    m_powerGrid = make_shared<PowerGrid>(PowerGridConfig());
+  }
+
+  // sb2: F19 native fluid networks.  Off unless /configs/sb2_fluid.config
+  // says enabled; a broken config disables them loudly.
+  m_fluidGridElapsed = 0.0;
+  try {
+    Json fluidConfig;
+    if (assets->assetExists("/configs/sb2_fluid.config"))
+      fluidConfig = assets->json("/configs/sb2_fluid.config");
+    m_fluidGrid = make_shared<FluidGrid>(FluidGridConfig::fromJson(fluidConfig));
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] fluid: config /configs/sb2_fluid.config rejected, fluid networks disabled: {}", outputException(e, false));
+    m_fluidGrid = make_shared<FluidGrid>(FluidGridConfig());
+  }
+  m_fluidGrid->setWrapWidth(m_geometry.width());
+  m_fluidGrid->setLoadedCheck([this](Vec2I const& tile) {
+      auto sector = m_worldStorage->sectorForPosition(tile);
+      return sector && m_worldStorage->sectorLoadLevel(*sector) == SectorLoadLevel::Loaded;
+    });
+  // sb2: F20 force fields, off unless /configs/sb2_fields.config enables them
+  try {
+    Json fieldConfig;
+    if (assets->assetExists("/configs/sb2_fields.config"))
+      fieldConfig = assets->json("/configs/sb2_fields.config");
+    m_fieldManager = make_shared<FieldManager>(FieldManagerConfig::fromJson(fieldConfig), m_geometry);
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] fields: config /configs/sb2_fields.config rejected, force fields disabled: {}", outputException(e, false));
+    m_fieldManager = make_shared<FieldManager>(FieldManagerConfig(), m_geometry);
+  }
+
+  // sb2: F47 world environment changes, off unless
+  // /configs/sb2_environment.config enables them.
+  try {
+    Json environmentConfig;
+    if (assets->assetExists("/configs/sb2_environment.config"))
+      environmentConfig = assets->json("/configs/sb2_environment.config");
+    m_environmentConfig = WorldEnvironmentConfig::fromJson(environmentConfig);
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] environment: config /configs/sb2_environment.config rejected, environment changes disabled: {}", outputException(e, false));
+    m_environmentConfig = WorldEnvironmentConfig();
+  }
+
   m_luaRoot = make_shared<LuaRoot>();
   m_luaRoot->luaEngine().setNullTerminated(false);
   m_luaRoot->tuneAutoGarbageCollection(m_serverConfig.getFloat("luaGcPause"), m_serverConfig.getFloat("luaGcStepMultiplier"));
@@ -2451,8 +3062,13 @@ void WorldServer::queueUpdatePackets(ConnectionId clientId, bool sendRemoteUpdat
 void WorldServer::updateDamage(float dt) {
   m_damageManager->update(dt);
 
-  // Do nothing with damage notifications at the moment.
-  m_damageManager->pullPendingNotifications();
+  // sb2 fork (F12): remember who hit monsters/NPCs for entityDeath events.
+  for (auto const& notification : m_damageManager->pullPendingNotifications()) {
+    if (auto target = m_entityMap->entity(notification.targetEntityId)) {
+      if (entityDeathReported(target->entityType()))
+        m_killTracker.record(notification);
+    }
+  }
 
   for (auto const& remoteHitRequest : m_damageManager->pullRemoteHitRequests())
     m_clientInfo.get(remoteHitRequest.destinationConnection())
@@ -2630,6 +3246,10 @@ void WorldServer::removeEntity(EntityId entityId, bool andDie) {
   if (auto tileEntity = as<TileEntity>(entity))
     updateTileEntityTiles(tileEntity, true);
 
+  if (andDie && entityDeathReported(entity->entityType()))
+    queueEntityDeath(entity);
+  m_killTracker.forget(entityId);
+
   if (andDie)
     entity->destroy(nullptr);
 
@@ -2644,6 +3264,42 @@ void WorldServer::removeEntity(EntityId entityId, bool andDie) {
 
   m_entityMap->removeEntity(entityId);
   entity->uninit();
+}
+
+void WorldServer::queueEntityDeath(EntityPtr const& entity) {
+  if (m_scriptContexts.empty())
+    return;
+
+  EntityDeathEvent event;
+  event.entityId = entity->entityId();
+  event.entityType = entity->entityType();
+  if (auto monster = as<Monster>(entity))
+    event.typeName = monster->typeName();
+  else if (auto npc = as<Npc>(entity))
+    event.typeName = npc->npcType();
+  event.uniqueId = entity->uniqueId();
+  event.position = entity->position();
+  event.worldId = m_worldId;
+  if (auto killer = m_killTracker.killer(entity->entityId())) {
+    event.killerId = killer->entityId;
+    event.damageSourceKind = killer->damageSourceKind;
+    if (auto killerEntity = m_entityMap->entity(killer->entityId)) {
+      event.killerType = killerEntity->entityType();
+      event.killerUniqueId = killerEntity->uniqueId();
+    }
+  }
+  m_pendingEntityDeaths.append(event.toJson());
+}
+
+void WorldServer::dispatchEntityDeaths() {
+  if (m_pendingEntityDeaths.empty())
+    return;
+  // Delivered after the entity is gone, outside entity iteration, so scripts
+  // may spawn or query freely.
+  for (auto const& event : take(m_pendingEntityDeaths)) {
+    for (auto& p : m_scriptContexts)
+      p.second->invoke("entityDeath", event);
+  }
 }
 
 float WorldServer::windLevel(Vec2F const& pos) const {
@@ -2994,6 +3650,13 @@ void WorldServer::readMetadata() {
     });
   
   m_scriptStorage = metadata.getObject("scriptStorage",{});
+
+  // sb2: F47.  An unknown version throws: the world refuses to load rather
+  // than losing the original environment snapshot.
+  m_environmentState = WorldEnvironmentState::fromJson(metadata.get("sb2Environment", Json()));
+  // Re-mirror on every load so the celestial entry heals if the universe
+  // missed the last change (crash between world save and celestial save).
+  m_environmentMirrorPending = m_environmentState.modified();
 }
 
 void WorldServer::writeMetadata() {
@@ -3023,6 +3686,11 @@ void WorldServer::writeMetadata() {
         return JsonArray{p.first, p.second};
       })}
   };
+
+  // sb2: F47, only for worlds whose environment was changed, so untouched
+  // worlds keep upstream metadata.
+  if (m_environmentState.modified() || m_environmentState.weatherBiome)
+    metadata = metadata.set("sb2Environment", m_environmentState.toJson());
 
   m_worldStorage->setWorldMetadata(versioningDatabase->makeCurrentVersionedJson("WorldMetadata", metadata));
 }

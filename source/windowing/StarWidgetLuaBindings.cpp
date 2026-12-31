@@ -99,6 +99,26 @@ LuaMethods<CanvasWidgetPtr> LuaUserDataMethods<CanvasWidgetPtr>::make() {
         canvasWidget->drawText(text, TextPositioning(tp), fontSize, color.value(Color::White).toRgba(), FontMode::Normal, lineSpacing.value(DefaultLineSpacing), font.value(""), directives.value(""));
       });
 
+  // sb2: F14 retained overlay layers (doc/lua/openstarbound/canvaslayers.md).
+  methods.registerMethod("setLayer", [](CanvasWidgetPtr canvasWidget, String name, Json spec) {
+    canvasWidget->setLayer(name, spec);
+  });
+  methods.registerMethod("setLayerTransform", [](CanvasWidgetPtr canvasWidget, String name, Json transform) {
+    canvasWidget->setLayerTransform(name, transform);
+  });
+  methods.registerMethod("setLayerVisible", [](CanvasWidgetPtr canvasWidget, String name, bool visible) {
+    canvasWidget->setLayerVisible(name, visible);
+  });
+  methods.registerMethod("removeLayer", [](CanvasWidgetPtr canvasWidget, String name) -> bool {
+    return canvasWidget->removeLayer(name);
+  });
+  methods.registerMethod("layerNames", [](CanvasWidgetPtr canvasWidget) -> StringList {
+    return canvasWidget->layerNames();
+  });
+  methods.registerMethod("layerStats", [](CanvasWidgetPtr canvasWidget, String name) -> Json {
+    return canvasWidget->layerStats(name);
+  });
+
   return methods;
 }
 

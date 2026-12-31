@@ -1,4 +1,5 @@
 #include "StarMainInterface.hpp"
+#include "StarSb2Strings.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarLogging.hpp"
 #include "StarLexicalCast.hpp"
@@ -245,6 +246,22 @@ void MainInterface::openMerchantWindow(Json const& config, EntityId sourceEntity
   bool openWithInventory = config.getBool("openWithInventory", true);
   bool closeWithInventory = config.getBool("closeWithInventory", !m_paneManager.registeredPaneIsDisplayed(MainInterfacePanes::Inventory));
   m_merchantWindow = make_shared<MerchantPane>(m_client->worldClient(), m_client->mainPlayer(), config, sourceEntityId);
+  // sb2: F15, the merchant's mod button opens a ScriptPane for the same source entity,
+  // exactly like an interact ScriptPane, and closes the merchant window (they would overlap).
+  m_merchantWindow->setScriptPaneOpener([this](String const& panePath, EntityId sourceEntity) {
+      ScriptPanePtr scriptPane;
+      try {
+        scriptPane = make_shared<ScriptPane>(m_client, Json(panePath), sourceEntity);
+      } catch (std::exception const& e) {
+        Logger::error("MerchantPane: cannot open script pane '{}': {}", panePath, outputException(e, false));
+        return;
+      }
+      if (m_merchantWindow && m_paneManager.isDisplayed(m_merchantWindow))
+        m_paneManager.dismissPane(m_merchantWindow);
+      if (sourceEntity != NullEntityId && m_interactionScriptPanes.contains(sourceEntity) && m_paneManager.isDisplayed(m_interactionScriptPanes[sourceEntity]))
+        m_paneManager.dismissPane(m_interactionScriptPanes[sourceEntity]);
+      displayScriptPane(scriptPane, sourceEntity);
+    });
   m_paneManager.displayPane(PaneLayer::Window, m_merchantWindow, [this, closeWithInventory](PanePtr const&) {
     if (closeWithInventory)
       m_paneManager.dismissRegisteredPane(MainInterfacePanes::Inventory);
@@ -479,7 +496,7 @@ void MainInterface::handleInteractAction(InteractAction interactAction) {
           String icon, planetName;
           if (m_client->playerWorld().is<ClientShipWorldId>()) {
             icon = "ship";
-            planetName = "Player Ship";
+            planetName = Sb2Strings::get("bookmark.playerShip", "Player Ship");
           } else if (m_client->playerWorld().is<CelestialWorldId>()) {
             icon = worldTemplate->worldParameters()->typeName;
             planetName = worldTemplate->worldName();

@@ -543,8 +543,15 @@ SpeciesDatabaseConstPtr Root::speciesDatabase() {
 
 ModStoragePtr Root::modStorage() {
   MutexLocker locker(m_modStorageMutex);
-  if (!m_modStorage)
-    m_modStorage = make_shared<ModStorage>(toStoragePath("modstorage"));
+  if (!m_modStorage) {
+    // sb2: F34, the per-mod limit comes from the configuration, read once.
+    // An invalid value throws here, so the mod storage call that needed it
+    // errors with the reason instead of running with a limit nobody chose.
+    auto config = configuration();
+    auto limits = ModStorage::Limits::fromConfig(
+        config->get("sb2ModStorageLimitMiB"), config->get("sb2ModStorageLimitOverridesMiB"));
+    m_modStorage = make_shared<ModStorage>(toStoragePath("modstorage"), std::move(limits));
+  }
   return m_modStorage;
 }
 

@@ -1,4 +1,5 @@
 #include "StarCommandProcessor.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarLexicalCast.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarNpc.hpp"
@@ -1052,6 +1053,8 @@ const CaseInsensitiveStringMap<std::function<String(CommandProcessor*, Connectio
   add("updateplanettype", &CommandProcessor::updatePlanetType);
   add("setweather", &CommandProcessor::setWeather);
   add("setenvironmentbiome", &CommandProcessor::setEnvironmentBiome);
+  add("sb2perf", &CommandProcessor::sb2Perf); // sb2: F18
+
 
   return map;
 }();
@@ -1101,6 +1104,39 @@ Maybe<String> CommandProcessor::localCheck(ConnectionId connectionId, String con
     return {strf("The {} command can only be used locally.", commandDescription)};
 
   return {};
+}
+
+// sb2: F18 per-entity script update timing.
+// /sb2perf [show] | on | off | reset | dump
+String CommandProcessor::sb2Perf(ConnectionId connectionId, String const& argumentString) {
+  if (auto errorMsg = adminCheck(connectionId, "measure script timing"))
+    return *errorMsg;
+
+  auto arguments = m_parser.tokenizeToStringList(argumentString);
+  String sub = arguments.empty() ? String("show") : arguments[0].toLower();
+
+  if (sub == "on") {
+    Sb2ScriptTiming::setEnabled(true);
+    return strf("sb2perf: script timing on, window {:.0f} s", Sb2ScriptTiming::windowSeconds());
+  } else if (sub == "off") {
+    Sb2ScriptTiming::setEnabled(false);
+    return "sb2perf: script timing off (samples kept until /sb2perf reset)";
+  } else if (sub == "reset") {
+    Sb2ScriptTiming::reset();
+    return "sb2perf: samples cleared";
+  } else if (sub == "dump") {
+    try {
+      return strf("sb2perf: written {}", Sb2ScriptTiming::dump());
+    } catch (std::exception const& e) {
+      return strf("sb2perf: dump failed: {}", outputException(e, false));
+    }
+  } else if (sub == "show") {
+    String text = Sb2ScriptStats::reportToText(Sb2ScriptTiming::report(15, 10));
+    if (!Sb2ScriptTiming::enabled())
+      text = "sb2perf: timing is OFF (/sb2perf on)\n" + text;
+    return text;
+  }
+  return "Usage /sb2perf [show|on|off|reset|dump]";
 }
 
 LuaCallbacks CommandProcessor::makeCommandCallbacks() {

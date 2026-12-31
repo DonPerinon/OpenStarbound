@@ -60,6 +60,8 @@ public:
 
   // Worlds use this to notify the universe server that their celestial type should change
   Maybe<pair<String, String>> pullNewPlanetType();
+  // sb2: F47
+  Maybe<Json> pullEnvironmentMirror();
 
   // Executes the given action on the world in a thread safe context.  This
   // does *not* catch exceptions thrown by the action or set the server error
