@@ -23,6 +23,14 @@ LuaCallbacks LuaBindings::makePlayerCallbacks(Player* player) {
   LuaCallbacks callbacks;
 
   callbacks.registerCallback("save", [player]() { return player->diskStore(); });
+  // sb2: F42 writes the player file to disk (throttled, see Sb2SaveThrottle).
+  // Only the local main player of a connected client can be saved.
+  callbacks.registerCallback("saveToDisk", [player]() -> bool {
+    auto client = player->universeClient();
+    if (!client || client->mainPlayer().get() != player)
+      return false;
+    return client->requestPlayerSave();
+  });
   callbacks.registerCallback("load", [player](Json const& data) {
     auto saved = player->diskStore();
     try { player->diskLoad(data); }

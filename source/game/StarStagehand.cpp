@@ -1,4 +1,5 @@
 #include "StarStagehand.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarDataStreamExtra.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarConfigLuaBindings.hpp"
@@ -90,8 +91,15 @@ void Stagehand::update(float dt, uint64_t) {
   if (!inWorld())
     return;
 
-  if (isMaster() && m_scripted)
+  if (isMaster() && m_scripted) {
+    // sb2: F18 script update timing
+    int64_t sb2Start = Sb2ScriptTiming::begin(world(), m_scriptComponent.updateReady());
     m_scriptComponent.update(m_scriptComponent.updateDt(dt));
+    if (sb2Start)
+      Sb2ScriptTiming::end(sb2Start, world(), this, [&]() {
+          return Sb2ScriptStats::EntityInfo{"stagehand", typeName(), Sb2ScriptTiming::joinScripts(m_scriptComponent.scripts())};
+        });
+  }
 
   if (world()->isClient()) {
     auto boundBox = metaBoundBox().translated(position());

@@ -4,9 +4,36 @@ The `player` table now contains bindings which contains functions to save/load, 
 
 ---
 
+Player message handlers (`message.setHandler`) on the client also receive server broadcasts sent with
+`universe.broadcast` / `universe.sendToClient` (see `universe.md`), with `isLocal == false`.
+
+---
+
 #### `Json` player.save()
 
 Serializes the player to Json the same way Starbound does for disk storage and returns it.
+
+---
+
+#### `bool` player.saveToDisk()
+
+(sb2, F42) Asks the client to write the player file to disk now, through the same path as the
+periodic player save (`/client.config:storageTriggerInterval`). Use it right after a script moves
+something the player owns (pixels, items) together with a record that another side will act on, so a
+crash cannot leave the two out of step.
+
+- The write happens at the end of the current client update: in the same frame for player scripts,
+  in the next frame for script panes. It costs the same as the periodic save, and is skipped if the
+  player data did not change since the last save.
+- Throttle: at most one forced save per 2 seconds. Calls inside the window coalesce into one save at
+  the end of the window. Any save (also the periodic one) fulfils a pending request.
+- Only the local main player of a connected client is saved; in multiplayer that is the client's own
+  player file (inventory, currency, properties). Ship and world files are saved by the server.
+- Returns `true` when a save is scheduled, `false` when there is nothing to save (no connected main
+  player, e.g. on the title screen, or the callback was given a player that is not the main player).
+
+Feature-detect it: `if player.saveToDisk then player.saveToDisk() end`. Note that `player.save()`
+only returns Json and writes nothing.
 
 ---
 

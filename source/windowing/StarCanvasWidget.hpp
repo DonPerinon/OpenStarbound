@@ -1,6 +1,8 @@
 #pragma once
 
 #include "StarWidget.hpp"
+#include "StarCanvasLayer.hpp"
+#include "StarAssetPath.hpp"
 
 namespace Star {
 
@@ -69,8 +71,27 @@ public:
   void drawText(String s, TextPositioning position, unsigned fontSize, Vec4B const& color = Vec4B(255, 255, 255, 255), FontMode mode = FontMode::Normal, float lineSpacing = Star::DefaultLineSpacing, String font = "", String processingDirectives = "");
   void drawText(String s, TextPositioning position, TextStyle style);
 
+  // sb2: F14 retained overlay layers. Layers survive clear() and are drawn
+  // under ("z": "under") or over ("z": "over") the immediate draw calls of
+  // the frame. Throws CanvasLayerException on schema or limit violations.
+  void setLayer(String const& name, Json const& spec);
+  // Draws the retained layer at this point of the immediate draw list
+  // instead of at its z position (for as long as the call is in the list,
+  // i.e. until clear()). Throws CanvasLayerException for an unknown layer.
+  void drawLayer(String const& name);
+  void setLayerTransform(String const& name, Json const& transform);
+  void setLayerVisible(String const& name, bool visible);
+  bool removeLayer(String const& name);
+  StringList layerNames() const;
+  // Raster size, tiles, raster and last frame draw time (diagnostics).
+  Json layerStats(String const& name) const;
+
 protected:
   void renderImpl() override;
+
+  // sb2: F14
+  void renderLayers(Vec2F const& renderingOffset, CanvasLayerSpec::Z z);
+  void renderLayer(Vec2F const& renderingOffset, String const& name, CanvasLayerStore::Layer const& layer);
 
   void renderImage(Vec2F const& renderingOffset, String const& texName, Vec2F const& position, float scale, Vec4B const& color, bool centered);
   void renderImageRect(Vec2F const& renderingOffset, String const& texName, RectF const& texCoords, RectF const& screenCoords, Vec4B const& color);
@@ -99,9 +120,31 @@ private:
   typedef tuple<PolyF, Vec4B, float> PolyOp;
   typedef tuple<List<tuple<Vec2F, Vec2F, Vec2F>>, Vec4B> TrianglesOp;
   typedef tuple<String, TextPositioning, TextStyle> TextOp;
+  // sb2: canvas:drawLayer(name)
+  struct LayerOp {
+    String name;
+  };
 
-  typedef MVariant<RectOp, ImageOp, ImageRectOp, DrawableOp, TiledImageOp, LineOp, PolyOp, TrianglesOp, TextOp> RenderOp;
+  typedef MVariant<RectOp, ImageOp, ImageRectOp, DrawableOp, TiledImageOp, LineOp, PolyOp, TrianglesOp, TextOp, LayerOp> RenderOp;
   List<RenderOp> m_renderOps;
+
+  // sb2: F14 retained layers. GPU state is kept per layer name and rebuilt
+  // only when the store revision of the layer changes.
+  struct LayerGpu {
+    uint64_t revision = 0;
+    // Texture and its rect in raster local px.
+    List<pair<TexturePtr, RectI>> tiles;
+    List<AssetPath> dotSprites;
+    List<AssetPath> sprites;
+    // Per label: box size and line height in interface px.
+    List<Vec2F> labelSizes;
+    float labelLineHeight = 0;
+    bool labelsMeasured = false;
+  };
+  CanvasLayerStore m_layers;
+  HashMap<String, LayerGpu> m_layerGpu;
+  TextStyle m_layerTextStyle;
+  int64_t m_layerDrawMicros = 0;
 };
 
 }

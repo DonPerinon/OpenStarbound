@@ -141,8 +141,34 @@ A mod can keep data between sessions with `root.getModStorage` and the functions
 - **Name:** the storage is named after the `name` in the source's `_metadata`, or after its file name if it has none. If several loaded sources have the same name, the first in load order keeps it and the others are stored as `name (file name)`, so they never share data.
 - **Where:** `/storage/modstorage/<name>.json`, one file per mod. Characters that are not letters, digits, `-` or `_` are written as `%XX` in the file name. It is plain JSON, so it can be read or edited by hand while the game is closed.
 - **Values:** anything JSON can hold (`nil` is "not set"). Lua tables become JSON objects or arrays in the usual way, and the usual rules for JSON in Lua apply (a table with keys 1 to n is an array, any other table is an object, so an empty table is an object, use the global `jarray()` to store an empty array). Functions and other values JSON cannot hold make the call error.
-- **Size:** at most 4 MiB of serialized data per mod. A `set` that would go over errors and changes nothing.
-- **Saving:** changes are kept in memory and written about two seconds after the first change, and when the game exits, so setting a key every frame is cheap. A crash can lose the last two seconds of changes, use `root.flushModStorage` to write at once.
+- **Size:** at most 32 MiB of serialized data per mod by default (upstream OpenStarbound has a fixed 4 MiB). The limit is set in `starbound.config`, see below, and `root.modStorageLimit` / `root.modStorageUsage` tell a script where it stands. A `set` that would go over errors and changes nothing, in memory or on disk.
+- **Saving:** changes are kept in memory and written about two seconds after the first change, and when the game exits, so setting a key every frame is cheap. A crash can lose the last two seconds of changes, use `root.flushModStorage` to write at once. A write goes to `<name>.json.new`, is synced, and then replaces `<name>.json`, so a crash mid-write leaves the old file whole (and the next start picks up a complete `.new` or `.tmp` left behind if the replace itself was interrupted). A write that fails is logged and tried again later, the change is not dropped. A file that cannot be read is renamed to `<name>.json.corrupt-<time>` and logged as an error, the mod then starts empty but the old data is never overwritten.
+
+#### Size limit configuration (sb2 fork, F34)
+
+Two keys in `starbound.config` (the client's, or the server's for a dedicated server), read once when mod storage is first used, so a change needs a restart:
+
+```json
+"sb2ModStorageLimitMiB" : 32,
+"sb2ModStorageLimitOverridesMiB" : { "sb2_history" : 64 }
+```
+
+- `sb2ModStorageLimitMiB`: the limit of every mod, in MiB (fractions allowed). Missing means 32.
+- `sb2ModStorageLimitOverridesMiB`: optional limits of single mods, by storage name (the `name` in `_metadata`).
+- Values must be numbers above 0 and at most 1024. An invalid value is not ignored: every mod storage call then errors with the reason, until it is fixed.
+- Lowering the limit never loses data: a file larger than the new limit loads whole, only sets that would not bring it back under the limit are refused (removing keys still works).
+
+**Cost of large storage.** Everything a mod stores is held in memory. A `set` serializes the value it is given on the calling thread to count its size, so keep large data in many keys of moderate size (an event log as one key per day or per 1000 events, not one ever-growing array), then a set costs only its own key. The write to disk (serializing the whole mod plus the file write) runs on the mod storage thread, not the game or server thread; only a shallow copy of the mod's top-level object is taken under the lock. `root.flushModStorage` however does that work on the calling thread, so do not call it every tick with tens of MiB stored. The first access to a mod's storage in a session reads and parses its whole file on the calling thread, so touch it once early (in `init`, behind a loading screen) rather than in the middle of play.
+
+Measured by `Sb2ModStorageLimitTest.WriteTiming` in `game_tests` (Windows, release build, NVMe; event-log-shaped data in ~200 KiB keys):
+
+| stored | all sets (per key) | write (serialize + file, storage thread) | first load (of it parse) |
+| --- | --- | --- | --- |
+| 4 MiB | 73 ms (≤ 5 ms) | 72 ms | 268 ms (178 ms) |
+| 16 MiB | 293 ms (≤ 5 ms) | 310 ms | 1050 ms (647 ms) |
+| 32 MiB | 602 ms (≤ 6 ms) | 533 ms | 1879 ms (1276 ms) |
+
+Writes taking over 250 ms are logged as a warning.
 - **Scope:** the data is per mod and per machine. A server runs its own copy in its own storage directory. To keep data per character or per world, put the id in the key, for example `player.uniqueId() .. ".volume"` or `world.id() .. ".visited"`.
 
 ```lua
@@ -176,7 +202,7 @@ Errors if the script was not loaded from assets (when no **mod** is given), or i
 
 Stores **value** under **key** in the calling mod's storage (or in that of the loaded mod named **mod**). Passing `nil` removes the key. Setting a value equal to the stored one does nothing, and the write to disk comes after a short delay, see above.
 
-Errors, and leaves the storage as it was, if the mod's data would be larger than 4 MiB afterwards, if the script was not loaded from assets (when no **mod** is given), or if no loaded mod is named **mod**.
+Errors, and leaves the storage as it was, if the mod's data would be larger than its limit afterwards (32 MiB unless configured, see above; the error names the mod, the limit and the bytes used), if the script was not loaded from assets (when no **mod** is given), or if no loaded mod is named **mod**.
 
 ---
 
@@ -189,6 +215,28 @@ Returns all keys in the calling mod's storage (or in that of the loaded mod name
 #### `void` root.clearModStorage(`Maybe<String>` mod)
 
 Removes every key from the calling mod's storage (or from that of the loaded mod named **mod**).
+
+---
+
+#### `unsigned` root.modStorageLimit(`Maybe<String>` mod)
+
+*sb2 fork (F34).* Returns the most serialized bytes the calling mod (or the loaded mod named **mod**) may store, from the configuration above. Not in upstream OpenStarbound, so a mod meant for both should check `root.modStorageLimit` exists and otherwise assume 4 MiB:
+
+```lua
+local limit = root.modStorageLimit and root.modStorageLimit() or 4 * 1024 * 1024
+```
+
+---
+
+#### `unsigned` root.modStorageUsage(`Maybe<String>` mod)
+
+*sb2 fork (F34).* Returns the serialized bytes the calling mod (or the loaded mod named **mod**) stores now, counted the same way as against the limit (each key's JSON value, plus the key and 4 bytes). The file on disk is about the same size. Cheap: the count is kept up to date by every set.
+
+```lua
+if root.modStorageUsage and root.modStorageUsage() > 0.9 * root.modStorageLimit() then
+  -- trim the oldest entries before a set fails
+end
+```
 
 ---
 
