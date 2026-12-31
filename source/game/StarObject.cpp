@@ -25,6 +25,8 @@
 #include "StarWorldServer.hpp"
 #include "StarPowerGrid.hpp"
 #include "StarPowerGridLuaBindings.hpp"
+#include "StarFluidGrid.hpp"
+#include "StarFluidGridLuaBindings.hpp"
 
 namespace Star {
 
@@ -228,6 +230,17 @@ void Object::init(World* world, EntityId entityId, EntityMode mode, ConnectionId
     // FU fupower.lua shim runs the original FU code.
     if (auto worldServer = dynamic_cast<WorldServer*>(world))
       m_scriptComponent.addCallbacks("powerGrid", LuaBindings::makePowerGridCallbacks(worldServer, entityId));
+    // sb2: F19 fluid networks.  Scriptless pipes and tanks register from the
+    // object parameter `sb2_fluid`; scripts get the fluidGrid table (server
+    // only) and may register or re-register themselves.
+    if (auto worldServer = dynamic_cast<WorldServer*>(world)) {
+      m_scriptComponent.addCallbacks("fluidGrid", LuaBindings::makeFluidGridCallbacks(worldServer, this));
+      if (auto const& fluidGrid = worldServer->fluidGrid(); fluidGrid && fluidGrid->enabled()) {
+        auto fluidConfig = configValue("sb2_fluid", Json());
+        if (!fluidConfig.isNull())
+          worldServer->registerFluidNode(*this, fluidConfig);
+      }
+    }
     m_scriptComponent.init(this);
   }
 
@@ -269,11 +282,15 @@ void Object::uninit() {
     // sb2: F17 battery working copy back into storage, then leave the grid
     if (auto worldServer = dynamic_cast<WorldServer*>(world()))
       worldServer->removePowerNode(entityId());
+    // sb2: F19 the node's share into `sb2_fluid_state`, then leave the network
+    if (auto worldServer = dynamic_cast<WorldServer*>(world()))
+      worldServer->removeFluidNode(*this);
     m_scriptComponent.uninit();
     m_scriptComponent.removeCallbacks("object");
     m_scriptComponent.removeCallbacks("config");
     m_scriptComponent.removeCallbacks("animator");
     m_scriptComponent.removeCallbacks("powerGrid");
+    m_scriptComponent.removeCallbacks("fluidGrid");
   }
 
   if (world()->isClient()) {
@@ -508,6 +525,10 @@ void Object::destroy(RenderCallback* renderCallback) {
   bool doSmash = m_health.get() <= 0 || configValue("smashOnBreak", m_config->smashOnBreak).toBool();
 
   if (isMaster()) {
+    // sb2: F19 write the fluid share before die() and the item drop, so a
+    // tank with retainObjectParametersInItem keeps its content in the item.
+    if (auto worldServer = dynamic_cast<WorldServer*>(world()))
+      worldServer->syncFluidNode(entityId());
     m_scriptComponent.invoke("die", m_health.get() <= 0);
 
     try {

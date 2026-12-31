@@ -8,6 +8,8 @@
 #include "StarWireProcessor.hpp"
 #include "StarPowerGrid.hpp"
 #include "StarPowerGridLuaBindings.hpp"
+#include "StarFluidGrid.hpp"
+#include "StarFluidGridLuaBindings.hpp"
 #include "StarWireEntity.hpp"
 #include "StarWorldImpl.hpp"
 #include "StarWorldGeneration.hpp"
@@ -184,6 +186,8 @@ void WorldServer::initLua(UniverseServer* universe) {
     m_scriptContexts.set(p.first, scriptComponent);
     // sb2: F17 world level grid queries (networks, networkInfo, setClass, fuelConsumed)
     scriptComponent->addCallbacks("powerGrid", LuaBindings::makePowerGridCallbacks(this, NullEntityId));
+    // sb2: F19 world level fluid network queries
+    scriptComponent->addCallbacks("fluidGrid", LuaBindings::makeFluidGridCallbacks(this, nullptr));
     scriptComponent->init(this);
   }
 }
@@ -1032,6 +1036,18 @@ void WorldServer::update(float dt) {
     }
   }
 
+  // sb2: F19 fluid network step.  Frequency from fidelity "fluidUpdate"
+  // (default twice a second at 60 steps/s); the graph is rebuilt only when
+  // a node was added, removed or switched.
+  if (m_fluidGrid && m_fluidGrid->enabled()) {
+    m_fluidGridElapsed += dt;
+    Vec2U timing = jsonToVec2U(m_fidelityConfig.opt("fluidUpdate").value(JsonArray{30, 11}));
+    if (timing[0] > 0 && (m_currentStep + timing[1]) % timing[0] == 0) {
+      updateFluidGrid(m_fluidGridElapsed);
+      m_fluidGridElapsed = 0.0;
+    }
+  }
+
   m_sky->update(dt);
 
   StringMap<List<RectI>> weatherClientWindows;
@@ -1253,6 +1269,111 @@ void WorldServer::updatePowerGrid(double elapsed) {
 
   auto micros = Time::monotonicMicroseconds() - start;
   LogMap::set(strf("server_{}_power_grid", m_worldId), strf("{} nodes, {} networks, {} us", m_powerGrid->nodeIds().size(), m_powerGrid->networkCount(), micros));
+}
+
+// sb2: F19 native fluid network glue
+
+FluidGridPtr const& WorldServer::fluidGrid() const {
+  return m_fluidGrid;
+}
+
+bool WorldServer::registerFluidNode(Object& object, Json const& config) {
+  if (!m_fluidGrid || !m_fluidGrid->enabled())
+    return false;
+  if (!config.isType(Json::Type::Object)) {
+    Logger::error("[SB2] fluid: object '{}' has a non object fluid node config, not registered", object.name());
+    return false;
+  }
+
+  FluidNodeRegistration reg;
+  String type = config.getString("type", "");
+  auto nodeType = FluidNodeTypeNames.maybeLeft(type);
+  if (!nodeType) {
+    Logger::error("[SB2] fluid: object '{}' has unknown fluid node type '{}', not registered", object.name(), type);
+    return false;
+  }
+  reg.type = *nodeType;
+  reg.objectName = object.name();
+  auto isNumber = [](Json const& j) { return j.isType(Json::Type::Float) || j.isType(Json::Type::Int); };
+  if (isNumber(config.get("tier", Json())))
+    reg.tier = (int)config.getInt("tier");
+  if (isNumber(config.get("rate", Json())))
+    reg.rate = config.getDouble("rate");
+  reg.capacity = config.getDouble("capacity", 0.0);
+  reg.conductive = config.getBool("conductive", true);
+  reg.persist = config.getBool("persist", reg.type == FluidNodeType::Tank);
+  reg.fluid = config.getString("fluid", "");
+  reg.content = config.getDouble("content", 0.0);
+
+  // Saved state on the object wins over the registration (the object was
+  // unloaded or broken with retainObjectParametersInItem).
+  auto state = object.configValue("sb2_fluid_state", Json());
+  if (state.isType(Json::Type::Object)) {
+    auto version = state.optInt("v").value(0);
+    if (version != 1) {
+      // No silent corruption: leave the node out and keep the saved state.
+      Logger::error("[SB2] fluid: object '{}' at {} has sb2_fluid_state v {}, expected 1; node not registered, state kept", object.name(), object.tilePosition(), version);
+      return false;
+    }
+    reg.fluid = state.getString("fluid", "");
+    reg.content = state.getDouble("amount", 0.0);
+  }
+
+  for (auto const& space : object.spaces())
+    reg.spaces.append(m_geometry.xwrap(object.tilePosition() + space));
+  if (reg.spaces.empty())
+    reg.spaces.append(m_geometry.xwrap(object.tilePosition()));
+
+  try {
+    m_fluidGrid->addNode(object.entityId(), reg);
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] fluid: object '{}' not registered: {}", object.name(), outputException(e, false));
+    return false;
+  }
+  return true;
+}
+
+void WorldServer::syncFluidNode(EntityId entityId) {
+  if (!m_fluidGrid || !m_fluidGrid->hasNode(entityId))
+    return;
+  auto object = get<Object>(entityId);
+  if (!object)
+    return;
+  if (auto content = m_fluidGrid->nodeContent(entityId)) {
+    writeFluidState(*object, content->first, content->second);
+    m_fluidGrid->markSynced(entityId);
+  }
+}
+
+void WorldServer::removeFluidNode(Object& object) {
+  if (!m_fluidGrid || !m_fluidGrid->hasNode(object.entityId()))
+    return;
+  auto before = object.configValue("sb2_fluid_state", Json());
+  if (auto content = m_fluidGrid->removeNode(object.entityId())) {
+    // Write only when it differs from what the object already carries, so
+    // unloading untouched pipes does not dirty their parameters.
+    bool same = before.isType(Json::Type::Object)
+        && before.getString("fluid", "") == content->first
+        && std::fabs(before.getDouble("amount", 0.0) - content->second) < 1e-6;
+    bool nothing = before.isNull() && content->second <= 1e-6;
+    if (!same && !nothing)
+      writeFluidState(object, content->first, content->second);
+  }
+}
+
+void WorldServer::writeFluidState(Object& object, String const& fluid, double amount) {
+  object.setConfigParameter("sb2_fluid_state", JsonObject{{"v", 1}, {"fluid", amount > 1e-6 ? fluid : String()}, {"amount", amount > 1e-6 ? amount : 0.0}});
+}
+
+void WorldServer::updateFluidGrid(double elapsed) {
+  auto start = Time::monotonicMicroseconds();
+  m_fluidGrid->update(elapsed);
+  for (auto const& sync : m_fluidGrid->takeSyncs()) {
+    if (auto object = get<Object>(sync.entityId))
+      writeFluidState(*object, sync.fluid, sync.content);
+  }
+  auto micros = Time::monotonicMicroseconds() - start;
+  LogMap::set(strf("server_{}_fluid_grid", m_worldId), strf("{} nodes, {} networks, {} us", m_fluidGrid->nodeIds().size(), m_fluidGrid->networkCount(), micros));
 }
 
 uint64_t WorldServer::currentStep() const {
@@ -1963,6 +2084,24 @@ void WorldServer::init(bool firstTime) {
     Logger::error("[SB2] grid: config /configs/sb2_grid.config rejected, engine grid disabled (FU mode): {}", outputException(e, false));
     m_powerGrid = make_shared<PowerGrid>(PowerGridConfig());
   }
+
+  // sb2: F19 native fluid networks.  Off unless /configs/sb2_fluid.config
+  // says enabled; a broken config disables them loudly.
+  m_fluidGridElapsed = 0.0;
+  try {
+    Json fluidConfig;
+    if (assets->assetExists("/configs/sb2_fluid.config"))
+      fluidConfig = assets->json("/configs/sb2_fluid.config");
+    m_fluidGrid = make_shared<FluidGrid>(FluidGridConfig::fromJson(fluidConfig));
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] fluid: config /configs/sb2_fluid.config rejected, fluid networks disabled: {}", outputException(e, false));
+    m_fluidGrid = make_shared<FluidGrid>(FluidGridConfig());
+  }
+  m_fluidGrid->setWrapWidth(m_geometry.width());
+  m_fluidGrid->setLoadedCheck([this](Vec2I const& tile) {
+      auto sector = m_worldStorage->sectorForPosition(tile);
+      return sector && m_worldStorage->sectorLoadLevel(*sector) == SectorLoadLevel::Loaded;
+    });
 
   m_luaRoot = make_shared<LuaRoot>();
   m_luaRoot->luaEngine().setNullTerminated(false);

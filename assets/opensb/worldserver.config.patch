@@ -1,11 +1,12 @@
 {
   "scriptContexts" : { "OpenStarbound" : ["/scripts/opensb/worldserver/worldserver.lua"] },
 
-  // sb2: F17 native power grid step (once a second at 60 steps/s)
+  // sb2: F17 native power grid step (once a second at 60 steps/s),
+  // F19 fluid network step (twice a second)
   "fidelitySettings" : {
-    "minimum" : { "powerGridUpdate" : [60, 7] },
-    "low" : { "powerGridUpdate" : [60, 7] },
-    "medium" : { "powerGridUpdate" : [60, 7] },
-    "high" : { "powerGridUpdate" : [60, 7] }
+    "minimum" : { "powerGridUpdate" : [60, 7], "fluidUpdate" : [30, 11] },
+    "low" : { "powerGridUpdate" : [60, 7], "fluidUpdate" : [30, 11] },
+    "medium" : { "powerGridUpdate" : [60, 7], "fluidUpdate" : [30, 11] },
+    "high" : { "powerGridUpdate" : [60, 7], "fluidUpdate" : [30, 11] }
   }
 }

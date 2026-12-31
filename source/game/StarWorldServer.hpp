@@ -26,6 +26,8 @@ STAR_STRUCT(SkyParameters);
 STAR_CLASS(DamageManager);
 STAR_CLASS(WireProcessor);
 STAR_CLASS(PowerGrid);
+STAR_CLASS(FluidGrid);
+STAR_CLASS(Object);
 STAR_CLASS(EntityMap);
 STAR_CLASS(WorldStorage);
 STAR_CLASS(FallingBlocksAgent);
@@ -143,6 +145,22 @@ public:
   // Called by Object::uninit: writes the battery working copy back into the
   // object script storage and removes the node.
   void removePowerNode(EntityId entityId);
+
+  // sb2: F19 native fluid networks.  Null when the config failed to load;
+  // check enabled() before use.
+  FluidGridPtr const& fluidGrid() const;
+  // Registers `object` as a fluid node.  `config` is the object parameter
+  // `sb2_fluid` or the Lua table of fluidGrid.register (type, tier, rate,
+  // capacity, conductive, persist, fluid, content).  Saved content comes
+  // from the object parameter `sb2_fluid_state = {v: 1, fluid, amount}`.
+  // Returns false when disabled or the config is unusable (logged).
+  bool registerFluidNode(Object& object, Json const& config);
+  // Writes the node's current share into `sb2_fluid_state` (Object::destroy,
+  // before the item drop, so a tank with retainObjectParametersInItem keeps it).
+  void syncFluidNode(EntityId entityId);
+  // Called by Object::uninit: writes the share into the object and removes
+  // the node; the network keeps the rest.
+  void removeFluidNode(Object& object);
 
   ConnectionId connection() const override;
   WorldGeometry geometry() const override;
@@ -441,6 +459,11 @@ private:
   PowerGridPtr m_powerGrid;
   double m_powerGridElapsed = 0.0;
   void updatePowerGrid(double elapsed);
+  // sb2: F19
+  FluidGridPtr m_fluidGrid;
+  double m_fluidGridElapsed = 0.0;
+  void updateFluidGrid(double elapsed);
+  void writeFluidState(Object& object, String const& fluid, double amount);
   LuaRootPtr m_luaRoot;
 
   StringMap<ScriptComponentPtr> m_scriptContexts;
