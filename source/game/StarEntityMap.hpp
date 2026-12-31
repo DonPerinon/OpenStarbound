@@ -122,6 +122,7 @@ private:
 
   SpatialMap m_spatialMap;
   BiHashMap<String, EntityId> m_uniqueMap;
+  HashSet<EntityId> m_duplicateUniqueIdLogged; // sb2: log a duplicate unique id once per entity
 
   EntityId m_nextId;
   EntityId m_beginIdSpace;
