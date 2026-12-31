@@ -1,4 +1,5 @@
 #include "StarWorldServer.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarLogging.hpp"
 #include "StarIterator.hpp"
 #include "StarDataStreamExtra.hpp"
@@ -1000,6 +1001,10 @@ void WorldServer::update(float dt) {
     }, [](EntityPtr const& a, EntityPtr const& b) {
       return a->entityType() < b->entityType();
     });
+
+  // sb2: F18 script update timing, one tick of this world
+  if (Sb2ScriptTiming::enabled())
+    Sb2ScriptTiming::tick(m_worldId);
 
   for (auto& pair : m_scriptContexts)
     pair.second->update(pair.second->updateDt(dt));
