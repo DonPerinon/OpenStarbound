@@ -128,4 +128,13 @@ void CelestialParameters::setVisitableParameters(VisitableWorldParametersPtr con
   m_visitableParameters = newVisitableParameters;
 }
 
+void CelestialParameters::setParameter(String const& name, Json const& value) {
+  JsonObject parameters = m_parameters.isType(Json::Type::Object) ? m_parameters.toObject() : JsonObject();
+  if (value.isNull())
+    parameters.remove(name);
+  else
+    parameters[name] = value;
+  m_parameters = std::move(parameters);
+}
+
 }

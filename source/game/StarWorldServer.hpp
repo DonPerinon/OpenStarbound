@@ -16,6 +16,7 @@
 #include "StarWarping.hpp"
 #include "StarRpcPromise.hpp"
 #include "StarEntityDeathEvent.hpp"
+#include "StarWorldEnvironment.hpp"
 
 namespace Star {
 
@@ -176,6 +177,34 @@ public:
   Json absorbRemoteFieldHit(EntityId owner, JsonArray const& args);
   // World simulation time used for field events (seconds since world load).
   double fieldTime() const;
+
+  // sb2: F47 runtime change of the world environment (docs/terraforming.md
+  // in the sb2 mod).  Off unless /configs/sb2_environment.config enables it.
+  // Setters return the reason when nothing changed (disabled, no visitable
+  // parameters, unknown status effect or biome, bad flag name).  Every
+  // successful change keeps the original fields (first change only), sends
+  // WorldParametersUpdatePacket to the clients and queues the celestial
+  // mirror (pullEnvironmentMirror).
+  WorldEnvironmentConfig const& environmentConfig() const;
+  // Tests and tools; the world normally reads the config in init().
+  void setEnvironmentConfig(WorldEnvironmentConfig config);
+  WorldEnvironmentState const& environmentState() const;
+  // Lua view, null when the world has no visitable parameters (ships).
+  Json environmentParameters() const;
+  Maybe<String> setEnvironmentStatusEffects(StringList effects);
+  Maybe<String> setAirless(bool airless);
+  // Weather pool of `biome` (as setPlanetType picks it); none restores the
+  // world's original pool.
+  Maybe<String> setWeatherFromBiome(Maybe<String> const& biome);
+  // Restores effects, airless and weather pool from the original snapshot
+  // and forgets it.  Celestial flags are left alone.
+  Maybe<String> resetEnvironment();
+  // Json parameter of the celestial entry, name must start with
+  // celestialFlagPrefix; null removes it.
+  Maybe<String> setCelestialFlag(String const& name, Json const& value);
+  // Used by the universe server to mirror the environment into the celestial
+  // database (like pullNewPlanetType).
+  Maybe<Json> pullEnvironmentMirror();
 
   ConnectionId connection() const override;
   WorldGeometry geometry() const override;
@@ -482,6 +511,12 @@ private:
   // sb2: F20
   FieldManagerPtr m_fieldManager;
   void updateFields(float dt, List<EntityId>& toRemove);
+  // sb2: F47
+  WorldEnvironmentConfig m_environmentConfig;
+  WorldEnvironmentState m_environmentState;
+  bool m_environmentMirrorPending = false;
+  Maybe<String> editEnvironment(function<Maybe<String>(VisitableWorldParameters&, WorldEnvironmentState&)> const& edit, bool snapshot = true);
+  void applyWorldParameters(VisitableWorldParametersConstPtr const& previous, VisitableWorldParametersPtr updated);
   LuaRootPtr m_luaRoot;
 
   StringMap<ScriptComponentPtr> m_scriptContexts;

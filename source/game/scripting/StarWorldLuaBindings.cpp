@@ -520,6 +520,47 @@ namespace LuaBindings {
             serverWorld->setPlanetType(planetType, primaryBiomeName);
         });
 
+      // sb2: F47 runtime environment (doc/lua/openstarbound/worldenvironment.md).
+      // Setters return true, or false and the reason; nothing changes on
+      // failure.  Off unless /configs/sb2_environment.config enables them.
+      typedef LuaTupleReturn<bool, Maybe<String>> EnvironmentResult;
+      auto environmentResult = [](Maybe<String> const& error) -> EnvironmentResult {
+        if (error)
+          return EnvironmentResult(false, *error);
+        return EnvironmentResult(true, Maybe<String>());
+      };
+      auto environmentAllowed = [serverWorld, caller]() {
+        return serverWorld->connectionHasPermission(callerConnection(caller), WorldPermissionType::Build);
+      };
+      callbacks.registerCallback("environmentParameters", [serverWorld]() -> Json {
+          return serverWorld->environmentParameters();
+        });
+      callbacks.registerCallback("setEnvironmentStatusEffects", [serverWorld, environmentResult, environmentAllowed](StringList effects) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->setEnvironmentStatusEffects(std::move(effects)));
+        });
+      callbacks.registerCallback("setAirless", [serverWorld, environmentResult, environmentAllowed](bool airless) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->setAirless(airless));
+        });
+      callbacks.registerCallback("setWeatherFromBiome", [serverWorld, environmentResult, environmentAllowed](Maybe<String> biome) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->setWeatherFromBiome(biome));
+        });
+      callbacks.registerCallback("resetEnvironment", [serverWorld, environmentResult, environmentAllowed]() {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->resetEnvironment());
+        });
+      callbacks.registerCallback("setCelestialFlag", [serverWorld, environmentResult, environmentAllowed](String name, Json value) {
+          if (!environmentAllowed())
+            return environmentResult(String("no build permission"));
+          return environmentResult(serverWorld->setCelestialFlag(name, value));
+        });
+
       callbacks.registerCallback("setDungeonGravity", [serverWorld, caller](DungeonId dungeonId, Maybe<float> gravity) {
           if (serverWorld->connectionHasPermission(callerConnection(caller), WorldPermissionType::Build))
             serverWorld->setDungeonGravity(dungeonId, gravity);

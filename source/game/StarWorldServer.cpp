@@ -27,6 +27,7 @@
 #include "StarPlayer.hpp"
 #include "StarEntityFactory.hpp"
 #include "StarBiomeDatabase.hpp"
+#include "StarStatusEffectDatabase.hpp"
 #include "StarLiquidTypes.hpp"
 #include "StarFallingBlocksAgent.hpp"
 #include "StarWarpTargetEntity.hpp"
@@ -2043,6 +2044,14 @@ void WorldServer::setPlanetType(String const& planetType, String const& primaryB
       setupWeatherDomains(true);
 
       m_newPlanetType = pair<String, String>{planetType, primaryBiomeName};
+
+      // sb2: F47.  The conversion is final: the snapshot of the old
+      // environment must not be restored onto the new planet type.
+      m_environmentState.original.reset();
+      m_environmentState.weatherBiome.reset();
+      // F22 merged into F47: also mirror effects, airless and primary biome.
+      if (m_environmentConfig.enabled && m_environmentConfig.mirrorPlanetType)
+        m_environmentMirrorPending = true;
     }
   }
 }
@@ -2066,6 +2075,157 @@ StringList WorldServer::weatherList() const {
 
 StringList WorldServer::weatherList(Vec2F const& position) const {
   return weatherAt(position)->weatherList();
+}
+
+WorldEnvironmentConfig const& WorldServer::environmentConfig() const {
+  return m_environmentConfig;
+}
+
+void WorldServer::setEnvironmentConfig(WorldEnvironmentConfig config) {
+  m_environmentConfig = std::move(config);
+}
+
+WorldEnvironmentState const& WorldServer::environmentState() const {
+  return m_environmentState;
+}
+
+Json WorldServer::environmentParameters() const {
+  auto parameters = m_worldTemplate->worldParameters();
+  if (!parameters)
+    return Json();
+  return WorldEnvironment::describe(*parameters, m_environmentState, m_environmentConfig.enabled);
+}
+
+Maybe<String> WorldServer::editEnvironment(function<Maybe<String>(VisitableWorldParameters&, WorldEnvironmentState&)> const& edit, bool snapshot) {
+  if (!m_environmentConfig.enabled)
+    return String("world environment changes are disabled (sb2_environment.config enabled=false)");
+  auto current = m_worldTemplate->worldParameters();
+  if (!current)
+    return String("this world has no visitable world parameters");
+
+  auto updated = WorldEnvironment::clone(current);
+  auto state = m_environmentState;
+  if (snapshot && !state.original)
+    state.original = WorldEnvironmentFields::capture(*current, state.weatherBiome);
+  if (auto error = edit(*updated, state))
+    return error;
+
+  bool changed = current->environmentStatusEffects != updated->environmentStatusEffects
+      || current->airless != updated->airless
+      || jsonFromWeightedPool<String>(current->weatherPool) != jsonFromWeightedPool<String>(updated->weatherPool);
+  if (changed)
+    applyWorldParameters(current, updated);
+  m_environmentState = std::move(state);
+  m_environmentMirrorPending = true;
+  return {};
+}
+
+void WorldServer::applyWorldParameters(VisitableWorldParametersConstPtr const& previous, VisitableWorldParametersPtr updated) {
+  bool airlessChanged = previous->airless != updated->airless;
+  bool weatherChanged = jsonFromWeightedPool<String>(previous->weatherPool) != jsonFromWeightedPool<String>(updated->weatherPool);
+
+  m_worldTemplate->setWorldParameters(updated);
+  for (auto const& pair : m_clientInfo)
+    pair.second->outgoingPackets.append(make_shared<WorldParametersUpdatePacket>(netStoreVisitableWorldParameters(updated)));
+
+  if (airlessChanged) {
+    // Same rule as setPlanetType: airless worlds have an atmosphereless sky.
+    // jumpTo keeps the sky's net state, so clients get the new parameters.
+    auto skyParameters = SkyParameters(m_worldTemplate->skyParameters(), updated);
+    m_worldTemplate->setSkyParameters(skyParameters);
+    if (m_sky) {
+      auto skyType = m_sky->type();
+      m_sky->jumpTo(skyParameters);
+      if (skyType == SkyType::Atmospheric || skyType == SkyType::Atmosphereless)
+        m_sky->setType(skyParameters.skyType);
+    }
+  }
+
+  if (weatherChanged)
+    setupWeatherDomains(true);
+}
+
+Maybe<String> WorldServer::setEnvironmentStatusEffects(StringList effects) {
+  auto statusEffects = Root::singleton().statusEffectDatabase();
+  auto error = WorldEnvironment::checkEffects(effects, m_environmentConfig.maxEffects, [&](String const& name) {
+      return statusEffects->isUniqueEffect(name);
+    });
+  if (error) {
+    Logger::warn("[SB2] environment: setEnvironmentStatusEffects on {} refused: {}", m_worldId, *error);
+    return error;
+  }
+  auto result = editEnvironment([&](VisitableWorldParameters& parameters, WorldEnvironmentState&) -> Maybe<String> {
+      parameters.environmentStatusEffects = effects;
+      return {};
+    });
+  if (!result)
+    Logger::info("[SB2] environment: {} status effects now [{}]", m_worldId, effects.join(", "));
+  return result;
+}
+
+Maybe<String> WorldServer::setAirless(bool airless) {
+  auto result = editEnvironment([&](VisitableWorldParameters& parameters, WorldEnvironmentState&) -> Maybe<String> {
+      parameters.airless = airless;
+      return {};
+    });
+  if (!result)
+    Logger::info("[SB2] environment: {} airless now {}", m_worldId, airless);
+  return result;
+}
+
+Maybe<String> WorldServer::setWeatherFromBiome(Maybe<String> const& biome) {
+  auto result = editEnvironment([&](VisitableWorldParameters& parameters, WorldEnvironmentState& state) -> Maybe<String> {
+      if (!biome) {
+        parameters.weatherPool = state.original->weatherPool;
+        state.weatherBiome = state.original->weatherBiome;
+        return {};
+      }
+      auto biomeDatabase = Root::singleton().biomeDatabase();
+      if (!biomeDatabase->biomeNames().contains(*biome))
+        return String(strf("unknown biome '{}'", *biome));
+      parameters.weatherPool = biomeDatabase->biomeWeathers(*biome, m_worldTemplate->worldSeed(), m_worldTemplate->threatLevel());
+      state.weatherBiome = *biome;
+      return {};
+    });
+  if (result)
+    Logger::warn("[SB2] environment: setWeatherFromBiome on {} refused: {}", m_worldId, *result);
+  else
+    Logger::info("[SB2] environment: {} weather pool now from biome {}", m_worldId, biome.value("<original>"));
+  return result;
+}
+
+Maybe<String> WorldServer::resetEnvironment() {
+  auto result = editEnvironment([&](VisitableWorldParameters& parameters, WorldEnvironmentState& state) -> Maybe<String> {
+      if (state.original) {
+        state.original->applyTo(parameters);
+        state.weatherBiome = state.original->weatherBiome;
+        state.original.reset();
+      }
+      return {};
+    }, false);
+  if (!result)
+    Logger::info("[SB2] environment: {} restored to its original environment", m_worldId);
+  return result;
+}
+
+Maybe<String> WorldServer::setCelestialFlag(String const& name, Json const& value) {
+  if (!name.beginsWith(m_environmentConfig.celestialFlagPrefix) || name.size() <= m_environmentConfig.celestialFlagPrefix.size())
+    return String(strf("celestial flag '{}' must start with '{}'", name, m_environmentConfig.celestialFlagPrefix));
+  return editEnvironment([&](VisitableWorldParameters&, WorldEnvironmentState& state) -> Maybe<String> {
+      state.celestialFlags[name] = value;
+      return {};
+    }, false);
+}
+
+Maybe<Json> WorldServer::pullEnvironmentMirror() {
+  if (!take(m_environmentMirrorPending))
+    return {};
+  if (!m_environmentConfig.enabled || !m_environmentConfig.mirrorToCelestial)
+    return {};
+  auto parameters = m_worldTemplate->worldParameters();
+  if (!parameters)
+    return {};
+  return WorldEnvironment::mirrorData(*parameters, m_environmentState);
 }
 
 Maybe<pair<String, String>> WorldServer::pullNewPlanetType() {
@@ -2239,6 +2399,18 @@ void WorldServer::init(bool firstTime) {
   } catch (std::exception const& e) {
     Logger::error("[SB2] fields: config /configs/sb2_fields.config rejected, force fields disabled: {}", outputException(e, false));
     m_fieldManager = make_shared<FieldManager>(FieldManagerConfig(), m_geometry);
+  }
+
+  // sb2: F47 world environment changes, off unless
+  // /configs/sb2_environment.config enables them.
+  try {
+    Json environmentConfig;
+    if (assets->assetExists("/configs/sb2_environment.config"))
+      environmentConfig = assets->json("/configs/sb2_environment.config");
+    m_environmentConfig = WorldEnvironmentConfig::fromJson(environmentConfig);
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] environment: config /configs/sb2_environment.config rejected, environment changes disabled: {}", outputException(e, false));
+    m_environmentConfig = WorldEnvironmentConfig();
   }
 
   m_luaRoot = make_shared<LuaRoot>();
@@ -3478,6 +3650,13 @@ void WorldServer::readMetadata() {
     });
   
   m_scriptStorage = metadata.getObject("scriptStorage",{});
+
+  // sb2: F47.  An unknown version throws: the world refuses to load rather
+  // than losing the original environment snapshot.
+  m_environmentState = WorldEnvironmentState::fromJson(metadata.get("sb2Environment", Json()));
+  // Re-mirror on every load so the celestial entry heals if the universe
+  // missed the last change (crash between world save and celestial save).
+  m_environmentMirrorPending = m_environmentState.modified();
 }
 
 void WorldServer::writeMetadata() {
@@ -3507,6 +3686,11 @@ void WorldServer::writeMetadata() {
         return JsonArray{p.first, p.second};
       })}
   };
+
+  // sb2: F47, only for worlds whose environment was changed, so untouched
+  // worlds keep upstream metadata.
+  if (m_environmentState.modified() || m_environmentState.weatherBiome)
+    metadata = metadata.set("sb2Environment", m_environmentState.toJson());
 
   m_worldStorage->setWorldMetadata(versioningDatabase->makeCurrentVersionedJson("WorldMetadata", metadata));
 }

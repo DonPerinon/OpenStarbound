@@ -204,3 +204,9 @@ If a client lacks `"Container"`, they cannot use containers.
 If a client lacks `"Interact"`, they cannot interact with nor send entity messages to server master entities that do not also lack `"Interact"` permissions.
 
 These permissions affect both client master entities and server master entities spawned by this client.
+
+---
+
+#### sb2: world environment (F47)
+
+`world.environmentParameters`, `world.setEnvironmentStatusEffects`, `world.setAirless`, `world.setWeatherFromBiome`, `world.resetEnvironment` and `world.setCelestialFlag` (server only, off unless `/configs/sb2_environment.config` enables them) are documented in [worldenvironment.md](worldenvironment.md).

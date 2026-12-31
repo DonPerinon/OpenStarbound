@@ -1,4 +1,5 @@
 #include "StarUniverseServer.hpp"
+#include "StarWorldEnvironment.hpp"
 #include "StarSb2ScriptTiming.hpp"
 #include "StarAiDatabase.hpp"
 #include "StarAssets.hpp"
@@ -552,6 +553,26 @@ bool UniverseServer::updatePlanetType(CelestialCoordinate const& coordinate, Str
   return false;
 }
 
+bool UniverseServer::updatePlanetEnvironment(CelestialCoordinate const& coordinate, Json const& mirror) {
+  RecursiveMutexLocker locker(m_mainLock);
+
+  if (coordinate.isNull() || !m_celestialDatabase->coordinateValid(coordinate))
+    return false;
+  auto celestialParameters = m_celestialDatabase->parameters(coordinate);
+  if (!celestialParameters)
+    return false;
+  if (!WorldEnvironment::applyMirror(*celestialParameters, mirror)) {
+    Logger::warn("[SB2] environment: celestial entry {} has no matching visitable parameters, mirror skipped", coordinate);
+    return false;
+  }
+  m_celestialDatabase->updateParameters(coordinate, *celestialParameters);
+
+  ReadLocker clientsLocker(m_clientsLock);
+  for (auto clientId : m_clients.keys())
+    m_connectionServer->sendPackets(clientId, {make_shared<PlanetTypeUpdatePacket>(coordinate)});
+  return true;
+}
+
 bool UniverseServer::setWeather(CelestialCoordinate const& coordinate, String const& weatherName, bool force) {
   RecursiveMutexLocker locker(m_mainLock);
 
@@ -974,9 +995,12 @@ void UniverseServer::processPlanetTypeChanges() {
       if (auto world = getWorld(worldId)) {
         locker.unlock();
         auto newPlanetType = world->pullNewPlanetType();
+        auto environmentMirror = world->pullEnvironmentMirror();
         locker.lock();
         if (newPlanetType)
           updatePlanetType(*celestialWorldId, newPlanetType->first, newPlanetType->second);
+        if (environmentMirror)
+          updatePlanetEnvironment(*celestialWorldId, *environmentMirror);
       }
     }
   }
