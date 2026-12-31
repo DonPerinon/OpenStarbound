@@ -81,6 +81,7 @@ SET (star_game_tests_SOURCES
       mod_storage_test.cpp
       root_test.cpp
       sb2_strings_test.cpp
+      sb2_export_writer_test.cpp
       server_test.cpp
       spawn_test.cpp
       stat_test.cpp

@@ -49,6 +49,7 @@ SET (star_game_HEADERS
     StarEntityFactory.hpp
     StarEntityMap.hpp
     StarEntityRendering.hpp
+    StarExportWriter.hpp
     StarEntityRenderingTypes.hpp
     StarEntitySplash.hpp
     StarFallingBlocksAgent.hpp
@@ -327,6 +328,7 @@ SET (star_game_SOURCES
     StarEntityFactory.cpp
     StarEntityMap.cpp
     StarEntityRendering.cpp
+    StarExportWriter.cpp
     StarEntityRenderingTypes.cpp
     StarEntitySplash.cpp
     StarFallingBlocksAgent.cpp

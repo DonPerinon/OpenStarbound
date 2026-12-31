@@ -2,6 +2,9 @@
 #include "StarJsonExtra.hpp"
 #include "StarLuaGameConverters.hpp"
 #include "StarUniverseServer.hpp"
+#include "StarExportWriter.hpp"
+#include "StarRoot.hpp"
+#include "StarLogging.hpp"
 
 namespace Star {
 
@@ -115,6 +118,20 @@ LuaCallbacks LuaBindings::makeUniverseServerCallbacks(UniverseServer* universe) 
 
   callbacks.registerCallback("connectionId", [universe]() {
     return ServerConnectionId;
+  });
+
+  // sb2 F9: plain text export into <storage>/sb2_exports/<name>.txt (name reduced to [a-z0-9_-], 2 MiB limit).
+  // Returns the full path, or nil and an error message; never throws into Lua.
+  callbacks.registerCallback("writeExport", [](String const& name, String const& text) -> LuaTupleReturn<Maybe<String>, Maybe<String>> {
+    try {
+      String directory = Root::singleton().toStoragePath(ExportWriter::DirectoryName);
+      String path = ExportWriter::write(directory, name, text);
+      Logger::info("UniverseServer: wrote export {} ({} bytes)", path, text.utf8Size());
+      return LuaTupleReturn<Maybe<String>, Maybe<String>>{Maybe<String>(path), Maybe<String>()};
+    } catch (ExportWriterException const& e) {
+      Logger::warn("UniverseServer: export refused: {}", e.what());
+      return LuaTupleReturn<Maybe<String>, Maybe<String>>{Maybe<String>(), Maybe<String>(String(e.what()))};
+    }
   });
 
   return callbacks;
