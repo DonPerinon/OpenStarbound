@@ -22,6 +22,9 @@
 #include "StarParticleDatabase.hpp"
 #include "StarMaterialDatabase.hpp"
 #include "StarScriptedAnimatorLuaBindings.hpp"
+#include "StarWorldServer.hpp"
+#include "StarPowerGrid.hpp"
+#include "StarPowerGridLuaBindings.hpp"
 
 namespace Star {
 
@@ -221,6 +224,10 @@ void Object::init(World* world, EntityId entityId, EntityMode mode, ConnectionId
     m_scriptComponent.addCallbacks("object", makeObjectCallbacks());
     m_scriptComponent.addCallbacks("config", LuaBindings::makeConfigCallbacks(bind(&Object::configValue, this, _1, _2)));
     m_scriptComponent.addCallbacks("animator", LuaBindings::makeNetworkedAnimatorCallbacks(m_networkedAnimator.get()));
+    // sb2: F17 the powerGrid table exists only on the server; without it the
+    // FU fupower.lua shim runs the original FU code.
+    if (auto worldServer = dynamic_cast<WorldServer*>(world))
+      m_scriptComponent.addCallbacks("powerGrid", LuaBindings::makePowerGridCallbacks(worldServer, entityId));
     m_scriptComponent.init(this);
   }
 
@@ -259,10 +266,14 @@ void Object::init(World* world, EntityId entityId, EntityMode mode, ConnectionId
 
 void Object::uninit() {
   if (isMaster()) {
+    // sb2: F17 battery working copy back into storage, then leave the grid
+    if (auto worldServer = dynamic_cast<WorldServer*>(world()))
+      worldServer->removePowerNode(entityId());
     m_scriptComponent.uninit();
     m_scriptComponent.removeCallbacks("object");
     m_scriptComponent.removeCallbacks("config");
     m_scriptComponent.removeCallbacks("animator");
+    m_scriptComponent.removeCallbacks("powerGrid");
   }
 
   if (world()->isClient()) {
@@ -1248,6 +1259,10 @@ List<Vec2I> Object::interactiveSpaces() const {
       return *iSpaces;
   }
   return spaces();
+}
+
+void Object::setConfigParameter(String const& key, Json const& value) {
+  m_parameters.set(key, value);
 }
 
 Maybe<LuaValue> Object::callScript(String const& func, LuaVariadic<LuaValue> const& args) {

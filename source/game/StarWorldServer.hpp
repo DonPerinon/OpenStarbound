@@ -25,6 +25,7 @@ STAR_CLASS(Sky);
 STAR_STRUCT(SkyParameters);
 STAR_CLASS(DamageManager);
 STAR_CLASS(WireProcessor);
+STAR_CLASS(PowerGrid);
 STAR_CLASS(EntityMap);
 STAR_CLASS(WorldStorage);
 STAR_CLASS(FallingBlocksAgent);
@@ -126,6 +127,22 @@ public:
   float expiryTime();
 
   void update(float dt);
+
+  // sb2: F17 native power grid.  Null when the grid config failed to load;
+  // check enabled() before use.
+  PowerGridPtr const& powerGrid() const;
+  // Registers the calling object as a grid node.  `config` is the Lua table
+  // of powerGrid.register (type, requiredPower, capacity, stored,
+  // conductive, chargeOrder); class and order come from the object
+  // (`sb2_grid` parameter, sb2_grid.config tables).  Returns false when the
+  // grid is disabled or the entity is not an object.
+  bool registerPowerNode(EntityId entityId, Json const& config);
+  // Changes the priority class of a consumer and stores it on the object as
+  // parameter `sb2_grid = {v: 1, class, order}`.
+  bool setPowerNodeClass(EntityId entityId, String const& className, int order);
+  // Called by Object::uninit: writes the battery working copy back into the
+  // object script storage and removes the node.
+  void removePowerNode(EntityId entityId);
 
   ConnectionId connection() const override;
   WorldGeometry geometry() const override;
@@ -420,6 +437,10 @@ private:
   HashSet<Vec2I> m_damagedBlocks;
   DamageManagerPtr m_damageManager;
   WireProcessorPtr m_wireProcessor;
+  // sb2: F17
+  PowerGridPtr m_powerGrid;
+  double m_powerGridElapsed = 0.0;
+  void updatePowerGrid(double elapsed);
   LuaRootPtr m_luaRoot;
 
   StringMap<ScriptComponentPtr> m_scriptContexts;

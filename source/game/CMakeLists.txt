@@ -168,6 +168,7 @@ SET (star_game_HEADERS
     StarWeather.hpp
     StarWeatherTypes.hpp
     StarWireProcessor.hpp
+    StarPowerGrid.hpp
     StarWiring.hpp
     StarWorldCamera.hpp
     StarWorldClient.hpp
@@ -247,6 +248,7 @@ SET (star_game_HEADERS
     scripting/StarCelestialLuaBindings.hpp
     scripting/StarBehaviorLuaBindings.hpp
     scripting/StarConfigLuaBindings.hpp
+    scripting/StarPowerGridLuaBindings.hpp
     scripting/StarEntityLuaBindings.hpp
     scripting/StarFireableItemLuaBindings.hpp
     scripting/StarInputLuaBindings.hpp
@@ -446,6 +448,7 @@ SET (star_game_SOURCES
     StarWeather.cpp
     StarWeatherTypes.cpp
     StarWireProcessor.cpp
+    StarPowerGrid.cpp
     StarWiring.cpp
     StarWorldCamera.cpp
     StarWorldClient.cpp
@@ -502,6 +505,7 @@ SET (star_game_SOURCES
     scripting/StarCelestialLuaBindings.cpp
     scripting/StarBehaviorLuaBindings.cpp
     scripting/StarConfigLuaBindings.cpp
+    scripting/StarPowerGridLuaBindings.cpp
     scripting/StarEntityLuaBindings.cpp
     scripting/StarFireableItemLuaBindings.cpp
     scripting/StarInputLuaBindings.cpp
