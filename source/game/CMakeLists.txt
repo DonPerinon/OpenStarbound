@@ -33,6 +33,7 @@ SET (star_game_HEADERS
     StarCollisionBlock.hpp
     StarCollisionGenerator.hpp
     StarCommandProcessor.hpp
+    StarSb2ScriptTiming.hpp
     StarDamage.hpp
     StarDamageDatabase.hpp
     StarDamageManager.hpp
@@ -45,9 +46,11 @@ SET (star_game_HEADERS
     StarEffectEmitter.hpp
     StarEffectSourceDatabase.hpp
     StarEmoteProcessor.hpp
+    StarEntityDeathEvent.hpp
     StarEntityFactory.hpp
     StarEntityMap.hpp
     StarEntityRendering.hpp
+    StarExportWriter.hpp
     StarEntityRenderingTypes.hpp
     StarEntitySplash.hpp
     StarFallingBlocksAgent.hpp
@@ -116,6 +119,7 @@ SET (star_game_HEADERS
     StarRebuilder.hpp
     StarRoot.hpp
     StarRootLoader.hpp
+    StarSb2Strings.hpp
     StarServerClientContext.hpp
     StarSky.hpp
     StarSkyParameters.hpp
@@ -153,6 +157,7 @@ SET (star_game_HEADERS
     StarToolUser.hpp
     StarTreasure.hpp
     StarUniverseClient.hpp
+    StarUniverseBroadcast.hpp
     StarUniverseConnection.hpp
     StarUniverseServer.hpp
     StarUniverseSettings.hpp
@@ -163,6 +168,7 @@ SET (star_game_HEADERS
     StarWeather.hpp
     StarWeatherTypes.hpp
     StarWireProcessor.hpp
+    StarPowerGrid.hpp
     StarWiring.hpp
     StarWorldCamera.hpp
     StarWorldClient.hpp
@@ -242,6 +248,7 @@ SET (star_game_HEADERS
     scripting/StarCelestialLuaBindings.hpp
     scripting/StarBehaviorLuaBindings.hpp
     scripting/StarConfigLuaBindings.hpp
+    scripting/StarPowerGridLuaBindings.hpp
     scripting/StarEntityLuaBindings.hpp
     scripting/StarFireableItemLuaBindings.hpp
     scripting/StarInputLuaBindings.hpp
@@ -308,6 +315,7 @@ SET (star_game_SOURCES
     StarCollisionBlock.cpp
     StarCollisionGenerator.cpp
     StarCommandProcessor.cpp
+    StarSb2ScriptTiming.cpp
     StarDamage.cpp
     StarDamageDatabase.cpp
     StarDamageManager.cpp
@@ -320,9 +328,11 @@ SET (star_game_SOURCES
     StarEffectEmitter.cpp
     StarEffectSourceDatabase.cpp
     StarEmoteProcessor.cpp
+    StarEntityDeathEvent.cpp
     StarEntityFactory.cpp
     StarEntityMap.cpp
     StarEntityRendering.cpp
+    StarExportWriter.cpp
     StarEntityRenderingTypes.cpp
     StarEntitySplash.cpp
     StarFallingBlocksAgent.cpp
@@ -390,6 +400,7 @@ SET (star_game_SOURCES
     StarRebuilder.cpp
     StarRoot.cpp
     StarRootLoader.cpp
+    StarSb2Strings.cpp
     StarServerClientContext.cpp
     StarSky.cpp
     StarSkyParameters.cpp
@@ -426,6 +437,7 @@ SET (star_game_SOURCES
     StarToolUser.cpp
     StarTreasure.cpp
     StarUniverseClient.cpp
+    StarUniverseBroadcast.cpp
     StarUniverseConnection.cpp
     StarUniverseServer.cpp
     StarUniverseSettings.cpp
@@ -436,6 +448,7 @@ SET (star_game_SOURCES
     StarWeather.cpp
     StarWeatherTypes.cpp
     StarWireProcessor.cpp
+    StarPowerGrid.cpp
     StarWiring.cpp
     StarWorldCamera.cpp
     StarWorldClient.cpp
@@ -492,6 +505,7 @@ SET (star_game_SOURCES
     scripting/StarCelestialLuaBindings.cpp
     scripting/StarBehaviorLuaBindings.cpp
     scripting/StarConfigLuaBindings.cpp
+    scripting/StarPowerGridLuaBindings.cpp
     scripting/StarEntityLuaBindings.cpp
     scripting/StarFireableItemLuaBindings.cpp
     scripting/StarInputLuaBindings.cpp

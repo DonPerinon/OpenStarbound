@@ -15,6 +15,7 @@
 #include "StarWorldRenderData.hpp"
 #include "StarWarping.hpp"
 #include "StarRpcPromise.hpp"
+#include "StarEntityDeathEvent.hpp"
 
 namespace Star {
 
@@ -24,6 +25,7 @@ STAR_CLASS(Sky);
 STAR_STRUCT(SkyParameters);
 STAR_CLASS(DamageManager);
 STAR_CLASS(WireProcessor);
+STAR_CLASS(PowerGrid);
 STAR_CLASS(EntityMap);
 STAR_CLASS(WorldStorage);
 STAR_CLASS(FallingBlocksAgent);
@@ -125,6 +127,24 @@ public:
   float expiryTime();
 
   void update(float dt);
+
+  // sb2: F17 native power grid.  Null when the grid config failed to load;
+  // check enabled() before use.
+  PowerGridPtr const& powerGrid() const;
+  // Registers the calling object as a grid node.  `config` is the Lua table
+  // of powerGrid.register (type, requiredPower, capacity, stored,
+  // conductive, chargeOrder); class and order come from the object
+  // (`sb2_grid` parameter, sb2_grid.config tables).  Returns false when the
+  // grid is disabled or the entity is not an object.
+  // sb2: F17 `self` is the registering object when it calls from its own init(),
+  // before it is in the entity map; otherwise it is looked up by id.
+  bool registerPowerNode(EntityId entityId, Json const& config, Object* self = nullptr);
+  // Changes the priority class of a consumer and stores it on the object as
+  // parameter `sb2_grid = {v: 1, class, order}`.
+  bool setPowerNodeClass(EntityId entityId, String const& className, int order);
+  // Called by Object::uninit: writes the battery working copy back into the
+  // object script storage and removes the node.
+  void removePowerNode(EntityId entityId);
 
   ConnectionId connection() const override;
   WorldGeometry geometry() const override;
@@ -365,6 +385,9 @@ private:
   // Queues pending (step based) updates to the given player
   void queueUpdatePackets(ConnectionId clientId, bool sendRemoteUpdates);
   void updateDamage(float dt);
+  // sb2 fork (F12): queue / deliver entityDeath(event) to world script contexts.
+  void queueEntityDeath(EntityPtr const& entity);
+  void dispatchEntityDeaths();
 
   void updateDamagedBlocks(float dt);
 
@@ -416,9 +439,15 @@ private:
   HashSet<Vec2I> m_damagedBlocks;
   DamageManagerPtr m_damageManager;
   WireProcessorPtr m_wireProcessor;
+  // sb2: F17
+  PowerGridPtr m_powerGrid;
+  double m_powerGridElapsed = 0.0;
+  void updatePowerGrid(double elapsed);
   LuaRootPtr m_luaRoot;
 
   StringMap<ScriptComponentPtr> m_scriptContexts;
+  EntityKillTracker m_killTracker;
+  List<Json> m_pendingEntityDeaths;
 
   WorldGeometry m_geometry;
   double m_currentTime;

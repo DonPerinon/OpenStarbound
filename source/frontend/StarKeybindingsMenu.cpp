@@ -1,4 +1,5 @@
 #include "StarKeybindingsMenu.hpp"
+#include "StarSb2Strings.hpp"
 #include "StarRoot.hpp"
 #include "StarAssets.hpp"
 #include "StarConfiguration.hpp"
@@ -210,7 +211,7 @@ void KeybindingsMenu::clearActive() {
   base[key] = JsonArray{};
   config->set("bindings", base);
 
-  convert<ButtonWidget>(m_activeKeybinding)->setText("<Unbound>");
+  convert<ButtonWidget>(m_activeKeybinding)->setText(Sb2Strings::get("keybindings.unbound", "<Unbound>"));
 
   apply();
   exitActiveMode();

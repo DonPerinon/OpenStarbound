@@ -382,6 +382,14 @@ LuaCallbacks LuaBindings::makeRootCallbacks() {
   callbacks.registerCallback("flushModStorage", [root]() {
       root->modStorage()->flush();
     });
+  // sb2: F34, so a mod can show how full its storage is and adapt before a
+  // set fails.  Both count serialized bytes, the same way the limit does.
+  callbacks.registerCallback("modStorageLimit", [root, storageMod](LuaEngine& engine, Maybe<String> const& mod) -> uint64_t {
+      return root->modStorage()->limit(storageMod(engine, mod));
+    });
+  callbacks.registerCallback("modStorageUsage", [root, storageMod](LuaEngine& engine, Maybe<String> const& mod) -> uint64_t {
+      return root->modStorage()->usage(storageMod(engine, mod));
+    });
 
   callbacks.registerCallback("speciesConfig", [root](String const& species) -> Json {
     return root->speciesDatabase()->species(species)->config();
