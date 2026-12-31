@@ -1154,10 +1154,14 @@ PowerGridPtr const& WorldServer::powerGrid() const {
   return m_powerGrid;
 }
 
-bool WorldServer::registerPowerNode(EntityId entityId, Json const& config) {
+bool WorldServer::registerPowerNode(EntityId entityId, Json const& config, Object* self) {
   if (!m_powerGrid || !m_powerGrid->enabled())
     return false;
-  auto object = get<Object>(entityId);
+  Object* object = self;
+  if (!object) {
+    if (auto found = get<Object>(entityId))
+      object = found.get();
+  }
   if (!object)
     return false;
 

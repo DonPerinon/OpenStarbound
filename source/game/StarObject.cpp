@@ -229,7 +229,7 @@ void Object::init(World* world, EntityId entityId, EntityMode mode, ConnectionId
     // sb2: F17 the powerGrid table exists only on the server; without it the
     // FU fupower.lua shim runs the original FU code.
     if (auto worldServer = dynamic_cast<WorldServer*>(world))
-      m_scriptComponent.addCallbacks("powerGrid", LuaBindings::makePowerGridCallbacks(worldServer, entityId));
+      m_scriptComponent.addCallbacks("powerGrid", LuaBindings::makePowerGridCallbacks(worldServer, entityId, this));
     // sb2: F19 fluid networks.  Scriptless pipes and tanks register from the
     // object parameter `sb2_fluid`; scripts get the fluidGrid table (server
     // only) and may register or re-register themselves.
