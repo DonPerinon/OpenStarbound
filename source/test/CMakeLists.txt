@@ -9,6 +9,9 @@ INCLUDE_DIRECTORIES (
 # Add top-level test directory so  gtest-all.cc can find its own include file
 INCLUDE_DIRECTORIES (.)
 
+# sb2: F14 pure canvas layer module (no renderer dependency) is tested in core_tests
+INCLUDE_DIRECTORIES (${PROJECT_SOURCE_DIR}/windowing)
+
 SET (star_core_tests_SOURCES
       gtest/gtest-all.cc
 
@@ -19,6 +22,8 @@ SET (star_core_tests_SOURCES
       blocks_along_line_test.cpp
       btree_database_test.cpp
       btree_test.cpp
+      canvas_layer_test.cpp
+      ${PROJECT_SOURCE_DIR}/windowing/StarCanvasLayer.cpp
       byte_array_test.cpp
       clock_test.cpp
       color_test.cpp

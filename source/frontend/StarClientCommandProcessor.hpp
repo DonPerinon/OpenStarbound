@@ -62,6 +62,8 @@ private:
   String swap(String const& argumentsString);
   String respawnInWorld(String const& argumentsString);
   String render(String const& imagePath);
+  // sb2: opens a ScriptPane by asset path (default: F14 canvas layer demo)
+  String scriptPane(String const& argumentsString);
 
   UniverseClientPtr m_universeClient;
   CinematicPtr m_cinematicOverlay;
