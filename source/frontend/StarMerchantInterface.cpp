@@ -2,6 +2,7 @@
 #include "StarJsonExtra.hpp"
 #include "StarGuiReader.hpp"
 #include "StarLexicalCast.hpp"
+#include "StarSb2MerchantQuantity.hpp" // sb2: typed buy quantity
 #include "StarRoot.hpp"
 #include "StarItemTooltip.hpp"
 #include "StarPlayer.hpp"
@@ -18,6 +19,7 @@
 #include "StarPlayerInventory.hpp"
 #include "StarItemBag.hpp"
 #include "StarQuestManager.hpp"
+#include "StarLogging.hpp"
 
 namespace Star {
 
@@ -35,6 +37,18 @@ MerchantPane::MerchantPane(
 
   m_buyFactor = m_settings.getFloat("buyFactor", assets->json("/merchant.config:defaultBuyFactor").toFloat());
   m_sellFactor = m_settings.getFloat("sellFactor", assets->json("/merchant.config:defaultSellFactor").toFloat());
+
+  // OpenStarbound: optional per-item sell prices, { "<itemName>": <int> }.
+  m_sellPrices = m_settings.get("sellPrices", Json());
+  if (m_sellPrices && !m_sellPrices.isType(Json::Type::Object)) {
+    Logger::warn("MerchantPane: 'sellPrices' must be an object of item name to price, ignoring it");
+    m_sellPrices = Json();
+  } else if (m_sellPrices) {
+    for (auto const& entry : m_sellPrices.iterateObject()) {
+      if (!entry.second.canConvert(Json::Type::Int))
+        Logger::warn("MerchantPane: 'sellPrices.{}' is not a number, using the default sell price", entry.first);
+    }
+  }
 
   m_itemBag = make_shared<ItemBag>(m_settings.getUInt("sellContainerSize"));
 
@@ -82,6 +96,33 @@ MerchantPane::MerchantPane(
 
   Json paneLayout = m_settings.get("paneLayout");
   paneLayout = jsonMerge(paneLayout, m_settings.get("paneLayoutOverride", {}));
+
+  // sb2: F15, optional mod button from interactData.scriptPaneButton { caption, pane, count }.
+  // Bad data is logged once per distinct message and ignored; without the key nothing changes.
+  {
+    String buttonError;
+    m_scriptPaneButton = Sb2MerchantButton::parse(m_settings.get("scriptPaneButton", Json()),
+        [&](String const& path) { return assets->assetExists(path); }, &buttonError);
+    if (!buttonError.empty()) {
+      static StringSet s_loggedErrors;
+      if (s_loggedErrors.add(buttonError))
+        Logger::warn("MerchantPane: {}, no extra button shown", buttonError);
+    }
+    if (m_scriptPaneButton) {
+      // Layout can be replaced by patching "sb2ScriptPaneButtonLayout" into merchant.config.
+      Json buttonLayout = m_settings.get("sb2ScriptPaneButtonLayout", JsonObject{
+          {"type", "button"},
+          {"base", "/interface/merchant/button.png"},
+          {"hover", "/interface/merchant/buttonhover.png"},
+          {"position", JsonArray{119, 30}},
+          {"zlevel", 2}});
+      buttonLayout = buttonLayout.set("callback", "sb2ScriptPaneButton")
+          .set("caption", Sb2MerchantButton::label(*m_scriptPaneButton));
+      paneLayout = paneLayout.set("sb2ScriptPaneButton", buttonLayout);
+      reader.registerCallback("sb2ScriptPaneButton", [=](Widget*) { openScriptPaneButton(); });
+    }
+  }
+
   reader.construct(paneLayout, this);
 
   m_tabSet = findChild<TabSetWidget>("buySellTabs");
@@ -95,6 +136,9 @@ MerchantPane::MerchantPane(
   });
   m_itemGuiList = findChild<ListWidget>("itemList");
   m_countTextBox = findChild<TextBoxWidget>("tbCount");
+  // sb2: Enter only confirms the typed count (drops focus, blur shows "xN"), it does not buy
+  m_countTextBox->setOnEnterKeyCallback([this](Widget*) { m_countTextBox->blur(); });
+  m_countHadFocus = false;
   m_buyTotalLabel = findChild<LabelWidget>("lblBuyTotal");
   m_buyButton = findChild<ButtonWidget>("btnBuy");
   m_sellTotalLabel = findChild<LabelWidget>("lblSellTotal");
@@ -124,13 +168,38 @@ void MerchantPane::dismissed() {
     m_worldClient->sendEntityMessage(m_sourceEntityId, "onMerchantClosed");
 }
 
+void MerchantPane::setScriptPaneOpener(ScriptPaneOpener opener) {
+  m_scriptPaneOpener = std::move(opener);
+}
+
+// sb2: F15
+void MerchantPane::openScriptPaneButton() {
+  if (!m_scriptPaneButton)
+    return;
+  if (!m_scriptPaneOpener) {
+    Logger::warn("MerchantPane: no script pane opener set, cannot open '{}'", m_scriptPaneButton->pane);
+    return;
+  }
+  // Copy first: the opener may dismiss this pane.
+  String pane = m_scriptPaneButton->pane;
+  m_scriptPaneOpener(pane, m_sourceEntityId);
+}
+
 PanePtr MerchantPane::createTooltip(Vec2I const& screenPosition) {
   if (m_tabSet->selectedTab() == 0) {
     for (size_t i = 0; i < m_itemGuiList->numChildren(); ++i) {
       auto entry = m_itemGuiList->itemAt(i);
       if (entry->getChildAt(screenPosition)) {
         auto itemConfig = m_itemList.get(i);
-        ItemPtr item = Root::singleton().itemDatabase()->itemShared(ItemDescriptor(itemConfig.get("item")));
+        ItemDescriptor descriptor(itemConfig.get("item"));
+        auto itemDatabase = Root::singleton().itemDatabase();
+        ItemPtr item = itemDatabase->itemShared(descriptor);
+        // OpenStarbound: items[].priceReason is shown below the description. Only the
+        // tooltip copy carries it; the item that is bought is unchanged.
+        if (auto reason = MerchantPricing::priceReason(itemConfig)) {
+          auto description = MerchantPricing::describeWithReason(item->description(), *reason);
+          item = itemDatabase->itemShared(descriptor.applyParameters(JsonObject{{"description", description}}));
+        }
         return ItemTooltipBuilder::buildItemTooltip(item, m_player);
       }
     }
@@ -157,6 +226,13 @@ void MerchantPane::update(float dt) {
   }
 
   updateSelection();
+
+  // sb2: clicking into the count box clears it so typed digits replace the count;
+  // until a valid number is typed the previous count stays (blur shows it again)
+  bool countFocused = m_countTextBox->hasFocus();
+  if (countFocused && !m_countHadFocus && m_selectedIndex != NPos)
+    m_countTextBox->setText("", false);
+  m_countHadFocus = countFocused;
 
   m_itemGrid->updateAllItemSlots();
 }
@@ -244,7 +320,7 @@ void MerchantPane::setupWidget(WidgetPtr const& widget, Json const& itemConfig) 
   auto itemName = widget->fetchChild<LabelWidget>("itemName");
   itemName->setText(name);
 
-  unsigned price = ceil(itemConfig.getInt("price", item->price()) * m_buyFactor);
+  unsigned price = MerchantPricing::buyPrice(itemConfig, item, m_buyFactor);
   widget->setLabel("priceLabel", toString(price));
   widget->setData(price);
 
@@ -317,7 +393,9 @@ void MerchantPane::buy() {
 
     auto reportItem = m_selectedItem->clone();
     reportItem->setCount(reportItem->count() * m_buyCount, true);
-    auto buySummary = JsonObject{{"item", reportItem->descriptor().toJson()}, {"total", m_buyTotal}};
+    // OpenStarbound sb2 F13: the summary also names the buying player.
+    auto buySummary = JsonObject{{"item", reportItem->descriptor().toJson()}, {"total", m_buyTotal},
+        {"player", MerchantTradeReport::playerJson(m_player->name(), m_player->uuid().hex())}};
     if (m_sourceEntityId != NullEntityId)
       m_worldClient->sendEntityMessage(m_sourceEntityId, "onBuy", {buySummary});
 
@@ -334,7 +412,7 @@ void MerchantPane::updateSellTotal() {
   m_sellTotal = 0;
   for (auto item : m_itemBag->items()) {
     if (item)
-      m_sellTotal += round(item->price() * m_sellFactor);
+      m_sellTotal += MerchantPricing::sellPrice(m_sellPrices, item, m_sellFactor);
   }
   m_sellTotalLabel->setText(toString(m_sellTotal));
   if (m_sellTotal > 0)
@@ -345,8 +423,12 @@ void MerchantPane::updateSellTotal() {
 
 void MerchantPane::sell() {
   if (m_sellTotal > 0) {
-    auto sellSummary = JsonObject{{"items", m_itemBag->toJson()}, {"total", m_sellTotal}};
-    m_worldClient->sendEntityMessage(m_sourceEntityId, "onSell", {sellSummary});
+    // OpenStarbound sb2 F13: the summary also names the selling player, and
+    // onSell is only sent when there is a source entity (as buy() already does).
+    auto sellSummary = JsonObject{{"items", m_itemBag->toJson()}, {"total", m_sellTotal},
+        {"player", MerchantTradeReport::playerJson(m_player->name(), m_player->uuid().hex())}};
+    if (m_sourceEntityId != NullEntityId)
+      m_worldClient->sendEntityMessage(m_sourceEntityId, "onSell", {sellSummary});
 
     m_player->inventory()->addCurrency("money", m_sellTotal);
     m_itemBag->clearItems();
@@ -370,7 +452,11 @@ int MerchantPane::maxBuyCount() {
 }
 
 void MerchantPane::countChanged() {
-  m_countTextBox->setText(strf("x{}", m_buyCount));
+  // sb2: plain digits while the player is typing, vanilla "xN" otherwise
+  if (m_countTextBox->hasFocus())
+    m_countTextBox->setText(toString(m_buyCount), false);
+  else
+    m_countTextBox->setText(strf("x{}", m_buyCount));
   updateBuyTotal();
 }
 
@@ -378,17 +464,15 @@ void MerchantPane::countTextChanged() {
   if (m_selectedIndex == NPos) {
     m_buyCount = 0;
     countChanged();
-  } else {
-    try {
-      auto countString = m_countTextBox->getText().replace("x", "");
-      if (countString.size()) {
-        m_buyCount = clamp<int>(lexicalCast<int>(countString), 1, maxBuyCount());
-        countChanged();
-      }
-    } catch (BadLexicalCast const&) {
-      m_buyCount = 1;
+  } else if (auto typed = Sb2MerchantQuantity::parse(m_countTextBox->getText())) {
+    // sb2: typed count, clamped like the arrows (1..max affordable/maxSpinCount);
+    // the text is only rewritten when it was clamped down, so "0" or "05" can be
+    // typed through, empty text keeps the previous count
+    m_buyCount = Sb2MerchantQuantity::clampCount(*typed, maxBuyCount());
+    if (m_buyCount < *typed)
       countChanged();
-    }
+    else
+      updateBuyTotal();
   }
 }
 

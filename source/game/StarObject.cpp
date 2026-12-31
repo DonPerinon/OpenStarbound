@@ -1,4 +1,5 @@
 #include "StarObject.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarDataStreamExtra.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarWorld.hpp"
@@ -21,6 +22,12 @@
 #include "StarParticleDatabase.hpp"
 #include "StarMaterialDatabase.hpp"
 #include "StarScriptedAnimatorLuaBindings.hpp"
+#include "StarWorldServer.hpp"
+#include "StarPowerGrid.hpp"
+#include "StarPowerGridLuaBindings.hpp"
+#include "StarWorldClient.hpp"
+#include "StarForceField.hpp"
+#include "StarForceFieldLuaBindings.hpp"
 
 namespace Star {
 
@@ -220,6 +227,13 @@ void Object::init(World* world, EntityId entityId, EntityMode mode, ConnectionId
     m_scriptComponent.addCallbacks("object", makeObjectCallbacks());
     m_scriptComponent.addCallbacks("config", LuaBindings::makeConfigCallbacks(bind(&Object::configValue, this, _1, _2)));
     m_scriptComponent.addCallbacks("animator", LuaBindings::makeNetworkedAnimatorCallbacks(m_networkedAnimator.get()));
+    // sb2: F17 the powerGrid table exists only on the server; without it the
+    // FU fupower.lua shim runs the original FU code.
+    if (auto worldServer = dynamic_cast<WorldServer*>(world)) {
+      m_scriptComponent.addCallbacks("powerGrid", LuaBindings::makePowerGridCallbacks(worldServer, entityId));
+      // sb2: F20 force fields owned by this object
+      m_scriptComponent.addCallbacks("forceField", LuaBindings::makeForceFieldCallbacks(worldServer, entityId));
+    }
     m_scriptComponent.init(this);
   }
 
@@ -258,10 +272,24 @@ void Object::init(World* world, EntityId entityId, EntityMode mode, ConnectionId
 
 void Object::uninit() {
   if (isMaster()) {
+    // sb2: F17 battery working copy back into storage, then leave the grid
+    if (auto worldServer = dynamic_cast<WorldServer*>(world()))
+      worldServer->removePowerNode(entityId());
     m_scriptComponent.uninit();
+    // sb2: F20 fields die with their owner (the script uninit could still
+    // read their status)
+    if (auto worldServer = dynamic_cast<WorldServer*>(world()))
+      worldServer->removeFieldsOwnedBy(entityId());
     m_scriptComponent.removeCallbacks("object");
     m_scriptComponent.removeCallbacks("config");
     m_scriptComponent.removeCallbacks("animator");
+    m_scriptComponent.removeCallbacks("powerGrid");
+    m_scriptComponent.removeCallbacks("forceField");
+  }
+
+  if (auto worldClient = dynamic_cast<WorldClient*>(world())) {
+    if (m_sb2FieldReplica)
+      worldClient->fieldManager()->setReplica(entityId(), Json());
   }
 
   if (world()->isClient()) {
@@ -411,7 +439,13 @@ void Object::update(float dt, uint64_t) {
     m_networkedAnimator->update(dt, nullptr);
     m_networkedAnimator->setFlipped(direction() == Direction::Left, m_animationCenterLine);
 
+    // sb2: F18 script update timing
+    int64_t sb2Start = Sb2ScriptTiming::begin(world(), m_scriptComponent.updateReady());
     m_scriptComponent.update(m_scriptComponent.updateDt(dt));
+    if (sb2Start)
+      Sb2ScriptTiming::end(sb2Start, world(), this, [&]() {
+          return Sb2ScriptStats::EntityInfo{"object", name(), Sb2ScriptTiming::joinScripts(m_scriptComponent.scripts())};
+        });
 
   } else {
     m_networkedAnimator->update(dt, &m_networkedAnimatorDynamicTarget);
@@ -424,8 +458,10 @@ void Object::update(float dt, uint64_t) {
   for (auto& timer : m_emissionTimers)
     timer.tick(dt);
 
-  if (world()->isClient())
+  if (world()->isClient()) {
     m_scriptedAnimator.update();
+    updateSb2Fields(dt);
+  }
 }
 
 void Object::render(RenderCallback* renderCallback) {
@@ -444,6 +480,9 @@ void Object::render(RenderCallback* renderCallback) {
     if (m_orientationIndex != NPos)
       renderCallback->addDrawables(orientationDrawables(m_orientationIndex), renderLayer(), position());
   }
+
+  if (m_sb2FieldReplica)
+    renderSb2Fields(renderCallback);
 
   for (auto drawablePair : m_scriptedAnimator.drawables())
     renderCallback->addDrawable(drawablePair.first, drawablePair.second.value(renderLayer()));
@@ -681,6 +720,11 @@ Vec2F Object::questIndicatorPosition() const {
 }
 
 Maybe<ChainableJsonMessageResponse> Object::receiveMessage(ConnectionId sendingConnection, String const& message, JsonArray const& args) {
+  // sb2: F20 a client blocked one of its own projectiles at our field
+  if (message == "sb2_fieldAbsorb") {
+    if (auto worldServer = dynamic_cast<WorldServer*>(world()))
+      return ChainableJsonMessageResponse(worldServer->absorbRemoteFieldHit(entityId(), args));
+  }
   return m_scriptComponent.handleMessage(message, sendingConnection == world()->connection(), args);
 }
 
@@ -1241,6 +1285,97 @@ List<Vec2I> Object::interactiveSpaces() const {
       return *iSpaces;
   }
   return spaces();
+}
+
+void Object::setConfigParameter(String const& key, Json const& value) {
+  m_parameters.set(key, value);
+}
+
+void Object::setScriptedAnimationParameter(String const& key, Json const& value) {
+  m_scriptedAnimationParameters.set(key, value);
+}
+
+void Object::updateSb2Fields(float dt) {
+  Json replica = m_scriptedAnimationParameters.value("sb2_fields", Json());
+  if (!replica && !m_sb2FieldReplica)
+    return;
+  auto worldClient = dynamic_cast<WorldClient*>(world());
+  if (!worldClient)
+    return;
+  if (replica != m_sb2FieldReplica) {
+    m_sb2FieldReplica = replica;
+    worldClient->fieldManager()->setReplica(entityId(), replica);
+  }
+  if (!m_sb2FieldReplica)
+    return;
+  m_sb2FieldTime += dt;
+  m_sb2FieldFlash = max(0.0f, m_sb2FieldFlash - dt);
+  uint64_t hits = 0;
+  for (auto const& view : worldClient->fieldManager()->viewsOwnedBy(entityId()))
+    hits += view.hits;
+  if (hits > m_sb2FieldHits)
+    m_sb2FieldFlash = 0.3f;
+  m_sb2FieldHits = hits;
+}
+
+void Object::renderSb2Fields(RenderCallback* renderCallback) {
+  auto worldClient = dynamic_cast<WorldClient*>(world());
+  if (!worldClient)
+    return;
+  auto geometry = world()->geometry();
+  auto toColor = [](Json const& j, Color def) -> Color {
+    if (j.isType(Json::Type::Array) && j.size() >= 3)
+      return Color::rgba(j.getUInt(0), j.getUInt(1), j.getUInt(2), j.size() > 3 ? j.getUInt(3) : 255);
+    return def;
+  };
+
+  for (auto const& view : worldClient->fieldManager()->viewsOwnedBy(entityId())) {
+    // "none": the mod draws its own look from animationParameter("sb2_fields")
+    if (view.state != FieldState::Online || !view.visual.isType(Json::Type::Object) || view.visual.getString("style", "outline") == "none")
+      continue;
+    Color color = toColor(view.visual.get("color", Json()), Color::rgba(110, 200, 255, 160));
+    Color hitColor = toColor(view.visual.get("hitColor", Json()), Color::rgba(255, 255, 255, 230));
+    float width = view.visual.getFloat("width", 1.0f);
+    float shimmer = clamp(view.visual.getFloat("shimmer", 0.35f), 0.0f, 1.0f);
+    float fillAlpha = clamp(view.visual.getFloat("fill", 0.08f), 0.0f, 1.0f);
+    if (m_sb2FieldFlash > 0.0f)
+      color = color.mix(hitColor, m_sb2FieldFlash / 0.3f);
+    float baseAlpha = color.alphaF() * (0.4f + 0.6f * clamp(view.fraction, 0.0f, 1.0f));
+
+    Vec2F center = geometry.nearestTo(position(), view.shape.center);
+    List<Vec2F> points;
+    if (view.shape.type == FieldShapeType::Circle) {
+      int segments = clamp<int>((int)view.visual.getInt("segments", 48), 8, 128);
+      for (int i = 0; i < segments; ++i)
+        points.append(center + Vec2F::withAngle(2.0f * Constants::pi * i / segments, view.shape.radius));
+    } else {
+      Vec2F h = view.shape.halfSize;
+      Vec2F corners[4] = {center + Vec2F(-h[0], -h[1]), center + Vec2F(h[0], -h[1]), center + Vec2F(h[0], h[1]), center + Vec2F(-h[0], h[1])};
+      for (int c = 0; c < 4; ++c) {
+        Vec2F a = corners[c];
+        Vec2F b = corners[(c + 1) % 4];
+        int pieces = clamp((int)((b - a).magnitude() / 2.0f), 1, 32);
+        for (int i = 0; i < pieces; ++i)
+          points.append(a + (b - a) * ((float)i / pieces));
+      }
+    }
+
+    if (fillAlpha > 0.0f) {
+      Color fill = color;
+      fill.setAlphaF(fillAlpha * (0.4f + 0.6f * clamp(view.fraction, 0.0f, 1.0f)));
+      Drawable poly = Drawable::makePoly(PolyF(points), fill);
+      poly.fullbright = true;
+      renderCallback->addDrawable(std::move(poly), RenderLayerForegroundEntity);
+    }
+    for (size_t i = 0; i < points.size(); ++i) {
+      Color segment = color;
+      float wave = 0.5f * (1.0f + std::sin(m_sb2FieldTime * 3.0f + (float)i * 0.6f));
+      segment.setAlphaF(baseAlpha * (1.0f - shimmer * wave));
+      Drawable line = Drawable::makeLine(Line2F(points[i], points[(i + 1) % points.size()]), width, segment);
+      line.fullbright = true;
+      renderCallback->addDrawable(std::move(line), RenderLayerForegroundEntity);
+    }
+  }
 }
 
 Maybe<LuaValue> Object::callScript(String const& func, LuaVariadic<LuaValue> const& args) {

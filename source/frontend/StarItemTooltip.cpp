@@ -1,4 +1,5 @@
 #include "StarItemTooltip.hpp"
+#include "StarSb2Strings.hpp"
 #include "StarGuiReader.hpp"
 #include "StarPane.hpp"
 #include "StarListWidget.hpp"
@@ -84,12 +85,13 @@ void ItemTooltipBuilder::buildItemDescriptionInner(
   container->setLabel("nameLabel", item->name());
   container->setLabel("countLabel", toString(item->count()));
 
-  container->setLabel("rarityLabel", RarityNames.getRight(item->rarity()).titleCase());
+  String rarityName = RarityNames.getRight(item->rarity());
+  container->setLabel("rarityLabel", Sb2Strings::get("rarity." + rarityName, rarityName.titleCase()));
 
   if (item->twoHanded())
-    container->setLabel("handednessLabel", "2-Handed");
+    container->setLabel("handednessLabel", Sb2Strings::get("tooltip.twoHanded", "2-Handed"));
   else
-    container->setLabel("handednessLabel", "1-Handed");
+    container->setLabel("handednessLabel", Sb2Strings::get("tooltip.oneHanded", "1-Handed"));
 
   container->setLabel("countLabel", toString(item->instanceValue("fuelAmount", 0).toUInt() * item->count()));
   container->setLabel("priceLabel", toString((int)item->price()));
@@ -104,7 +106,8 @@ void ItemTooltipBuilder::buildItemDescriptionInner(
       }
 
       if (objectItem->tooltipKind() == "container")
-        container->setLabel("slotCountLabel", strf("Holds {} Items", objectItem->instanceValue("slotCount")));
+        container->setLabel("slotCountLabel", Sb2Strings::get("tooltip.containerSlots", "Holds <slots> Items",
+            {{"slots", toString(objectItem->instanceValue("slotCount"))}}));
 
       title = object->shortDescription();
       subTitle = categoryDisplayName(object->category());
@@ -175,7 +178,7 @@ void ItemTooltipBuilder::buildItemDescriptionInner(
           augmentIcon->setImage(currentAugment.getString("displayIcon", ""));
         augmentLabel->setColor(Color::White);
       } else {
-        container->setLabel("augmentNameLabel", "NO AUGMENT INSERTED");
+        container->setLabel("augmentNameLabel", Sb2Strings::get("tooltip.noAugment", "NO AUGMENT INSERTED"));
         if (auto augmentIcon = container->fetchChild<ImageWidget>("augmentIconImage"))
           augmentIcon->setImage("");
         augmentLabel->setColor(Color::Gray);

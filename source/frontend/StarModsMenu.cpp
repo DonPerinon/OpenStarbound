@@ -1,4 +1,5 @@
 #include "StarModsMenu.hpp"
+#include "StarSb2Strings.hpp"
 #include "StarRoot.hpp"
 #include "StarAssets.hpp"
 #include "StarGuiReader.hpp"
@@ -74,8 +75,8 @@ void ModsMenu::update(float dt) {
     JsonObject assetsSourceMetadata = Root::singleton().assets()->assetSourceMetadata(assetsSource);
 
     m_modName->setText(bestModName(assetsSourceMetadata, assetsSource));
-    m_modAuthor->setText(assetsSourceMetadata.value("author", "No Author Set").toString());
-    m_modVersion->setText(assetsSourceMetadata.value("version", "No Version Set").printString());
+    m_modAuthor->setText(assetsSourceMetadata.value("author", Sb2Strings::get("mods.noAuthor", "No Author Set")).toString());
+    m_modVersion->setText(assetsSourceMetadata.value("version", Sb2Strings::get("mods.noVersion", "No Version Set")).printString());
     m_modPath->setText(assetsSource);
     m_modDescription->setText(assetsSourceMetadata.value("description", "").toString());
 

@@ -26,6 +26,7 @@
 #include "StarWorldTemplate.hpp"
 
 #include "StarUniverseClientLuaBindings.hpp"
+#include "StarUniverseBroadcast.hpp"
 
 namespace Star {
 
@@ -327,6 +328,8 @@ void UniverseClient::update(float dt) {
 
   if (!isConnected())
     return;
+
+  deliverPendingBroadcasts();
 
   LogMap::set("universe_time_client", m_universeClock->time());
 
@@ -1090,7 +1093,10 @@ void UniverseClient::handlePackets(List<PacketPtr> const& packets) {
           LogMap::setValue(p.first,p.second);
         }
       } else if (auto universeMessage = as<UniverseMessage>(packet)) {
-        if (auto response = receiveMessage(universeMessage->message, false, universeMessage->args)) {
+        if (isUniverseBroadcastUuid(universeMessage->uuid)) {
+          // fire-and-forget broadcast from the server, never answered
+          handleUniverseBroadcast(universeMessage->message, universeMessage->args);
+        } else if (auto response = receiveMessage(universeMessage->message, false, universeMessage->args)) {
           if (response->is<Json>()) {
             m_connection->pushSingle(make_shared<UniverseMessageResponse>(makeRight(response->get<Json>()), universeMessage->uuid));
           } else {
@@ -1124,6 +1130,7 @@ void UniverseClient::handlePackets(List<PacketPtr> const& packets) {
 
 void UniverseClient::reset() {
   stopLua();
+  m_pendingBroadcasts.clear();
   for (auto const& p : m_subWorldThreads) {
     p.second->stop();
   }
@@ -1174,6 +1181,28 @@ RpcPromise<Json> UniverseClient::sendUniverseMessage(ConnectionId const& connect
     messageLocker.unlock();
     m_connection->pushSingle(make_shared<UniverseMessage>(connectionId, message, args, uuid));
     return pair.first;
+  }
+}
+
+void UniverseClient::handleUniverseBroadcast(String const& message, JsonArray const& args) {
+  // Universe client script contexts get it immediately (first handler wins, like any universe message).
+  receiveMessage(message, false, args);
+
+  // The main player gets it once it is in a world, through its normal message handlers.
+  if (m_pendingBroadcasts.push(message, args))
+    Logger::error("UniverseClient: broadcast queue full ({} entries), dropped the oldest broadcast ({} dropped in total)",
+        m_pendingBroadcasts.capacity(), m_pendingBroadcasts.droppedCount());
+}
+
+void UniverseClient::deliverPendingBroadcasts() {
+  if (!m_mainPlayer || !m_mainPlayer->inWorld() || m_pendingBroadcasts.size() == 0)
+    return;
+  for (auto& entry : m_pendingBroadcasts.takeAll()) {
+    try {
+      m_mainPlayer->receiveMessage(ServerConnectionId, entry.message, entry.args);
+    } catch (StarException const& e) {
+      Logger::error("UniverseClient: exception delivering broadcast '{}' to the player: {}", entry.message, outputException(e, false));
+    }
   }
 }
 

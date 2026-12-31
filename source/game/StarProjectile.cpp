@@ -166,6 +166,8 @@ void Projectile::disableInterpolation() {
 }
 
 bool Projectile::shouldDestroy() const {
+  if (m_sb2FieldBlocked)
+    return true;
   if (auto res = m_scriptComponent.invoke<bool>("shouldDestroy"))
     return *res;
   return m_timeToLive <= 0.0f;
@@ -190,7 +192,7 @@ void Projectile::destroy(RenderCallback* renderCallback) {
 }
 
 List<DamageSource> Projectile::damageSources() const {
-  if (m_onlyHitTerrain)
+  if (m_onlyHitTerrain || m_sb2FieldBlocked)
     return {};
 
   float time_per_frame = m_animationCycle / m_config->frameNumber;
@@ -260,6 +262,38 @@ void Projectile::hitOther(EntityId entity, DamageRequest const&) {
     }
   }
   m_scriptComponent.invoke("hit", entity);
+}
+
+Line2F Projectile::sb2TravelLine() const {
+  return m_travelLine;
+}
+
+float Projectile::sb2FieldDamage() const {
+  return m_power * m_powerMultiplier;
+}
+
+void Projectile::sb2FieldBlock(Vec2F const& point) {
+  m_sb2FieldBlocked = true;
+  m_movementController->setPosition(point);
+  m_movementController->setVelocity({0, 0});
+  m_travelLine = Line2F(point, point);
+  m_timeToLive = 0.0f;
+}
+
+bool Projectile::sb2FieldBlocked() const {
+  return m_sb2FieldBlocked;
+}
+
+bool Projectile::sb2FieldIgnore() const {
+  auto field = m_parameters.get("sb2_field", m_config->config.get("sb2_field", Json()));
+  return field.isType(Json::Type::Object) && field.getBool("ignore", false);
+}
+
+float Projectile::sb2FieldDrainMultiplier() const {
+  auto field = m_parameters.get("sb2_field", m_config->config.get("sb2_field", Json()));
+  if (field.isType(Json::Type::Object))
+    return field.getFloat("drain", 1.0f);
+  return 1.0f;
 }
 
 void Projectile::update(float dt, uint64_t) {
