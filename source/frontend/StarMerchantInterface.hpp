@@ -67,6 +67,7 @@ private:
   TabSetWidgetPtr m_tabSet;
   ListWidgetPtr m_itemGuiList;
   TextBoxWidgetPtr m_countTextBox;
+  bool m_countHadFocus; // sb2: typed quantity, focus edge of tbCount
   LabelWidgetPtr m_buyTotalLabel;
   ButtonWidgetPtr m_buyButton;
   LabelWidgetPtr m_sellTotalLabel;
