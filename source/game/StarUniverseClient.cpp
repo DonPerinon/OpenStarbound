@@ -100,6 +100,13 @@ void UniverseClient::setMainPlayer(PlayerPtr player) {
   }
 }
 
+bool UniverseClient::requestPlayerSave() {
+  if (!m_mainPlayer || !isConnected())
+    return false;
+  m_playerSaveThrottle.request(Time::monotonicMilliseconds());
+  return true;
+}
+
 PlayerPtr UniverseClient::mainPlayer() const {
   return m_mainPlayer;
 }
@@ -415,13 +422,21 @@ void UniverseClient::update(float dt) {
 
   m_connection->send();
 
-  if (Time::monotonicMilliseconds() >= m_storageTriggerDeadline) {
+  int64_t storageNow = Time::monotonicMilliseconds();
+  bool periodicStorage = storageNow >= m_storageTriggerDeadline;
+  // sb2: F42 a forced save requested by player.saveToDisk() runs here too, so
+  // it uses the same path (and cost) as the periodic save.
+  bool forcedSave = m_playerSaveThrottle.due(storageNow);
+  if (periodicStorage || forcedSave) {
     if (m_mainPlayer) {
       m_playerStorage->savePlayer(m_mainPlayer);
       if (playerIsOriginal())
         m_playerStorage->moveToFront(m_mainPlayer->uuid());
     }
+    m_playerSaveThrottle.markSaved(storageNow, forcedSave);
+  }
 
+  if (periodicStorage) {
     m_storageTriggerDeadline = Time::monotonicMilliseconds() + assets->json("/client.config:storageTriggerInterval").toUInt();
     
     // clean up inactive/errored subworlds as well
@@ -1151,6 +1166,8 @@ void UniverseClient::reset() {
 
   if (m_mainPlayer)
     m_playerStorage->savePlayer(m_mainPlayer);
+  // sb2: F42 the save above covers any pending forced save.
+  m_playerSaveThrottle.markSaved(Time::monotonicMilliseconds(), false);
 
   m_connection.reset();
   
