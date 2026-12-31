@@ -4,6 +4,7 @@
 #include "StarPane.hpp"
 #include "StarItem.hpp"
 #include "StarJson.hpp"
+#include "StarSb2MerchantButton.hpp"
 
 namespace Star {
 
@@ -98,6 +99,11 @@ public:
 
   ItemPtr addItems(ItemPtr const& items);
 
+  // sb2: F15, opens the pane of interactData.scriptPaneButton for the source entity.
+  // Set by MainInterface; without it the button logs a warning and does nothing.
+  typedef std::function<void(String const& panePath, EntityId sourceEntityId)> ScriptPaneOpener;
+  void setScriptPaneOpener(ScriptPaneOpener opener);
+
 protected:
   void update(float dt) override;
 
@@ -148,6 +154,11 @@ private:
 
   int m_buyCount;
   int m_maxBuyCount;
+
+  // sb2: F15
+  void openScriptPaneButton();
+  Maybe<Sb2MerchantButton::Button> m_scriptPaneButton;
+  ScriptPaneOpener m_scriptPaneOpener;
 };
 
 }
