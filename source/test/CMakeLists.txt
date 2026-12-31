@@ -63,6 +63,7 @@ SET (star_core_tests_SOURCES
       shell_parse.cpp
       string_test.cpp
       sb2_merchant_quantity_test.cpp
+      sb2_save_throttle_test.cpp
       strong_typedef_test.cpp
       thread_test.cpp
       worker_pool_test.cpp
