@@ -57,6 +57,7 @@ SET (star_core_tests_SOURCES
       sha_test.cpp
       shell_parse.cpp
       string_test.cpp
+      sb2_merchant_quantity_test.cpp
       strong_typedef_test.cpp
       thread_test.cpp
       worker_pool_test.cpp

@@ -2,6 +2,7 @@
 #include "StarJsonExtra.hpp"
 #include "StarGuiReader.hpp"
 #include "StarLexicalCast.hpp"
+#include "StarSb2MerchantQuantity.hpp" // sb2: typed buy quantity
 #include "StarRoot.hpp"
 #include "StarItemTooltip.hpp"
 #include "StarPlayer.hpp"
@@ -135,6 +136,9 @@ MerchantPane::MerchantPane(
   });
   m_itemGuiList = findChild<ListWidget>("itemList");
   m_countTextBox = findChild<TextBoxWidget>("tbCount");
+  // sb2: Enter only confirms the typed count (drops focus, blur shows "xN"), it does not buy
+  m_countTextBox->setOnEnterKeyCallback([this](Widget*) { m_countTextBox->blur(); });
+  m_countHadFocus = false;
   m_buyTotalLabel = findChild<LabelWidget>("lblBuyTotal");
   m_buyButton = findChild<ButtonWidget>("btnBuy");
   m_sellTotalLabel = findChild<LabelWidget>("lblSellTotal");
@@ -222,6 +226,13 @@ void MerchantPane::update(float dt) {
   }
 
   updateSelection();
+
+  // sb2: clicking into the count box clears it so typed digits replace the count;
+  // until a valid number is typed the previous count stays (blur shows it again)
+  bool countFocused = m_countTextBox->hasFocus();
+  if (countFocused && !m_countHadFocus && m_selectedIndex != NPos)
+    m_countTextBox->setText("", false);
+  m_countHadFocus = countFocused;
 
   m_itemGrid->updateAllItemSlots();
 }
@@ -441,7 +452,11 @@ int MerchantPane::maxBuyCount() {
 }
 
 void MerchantPane::countChanged() {
-  m_countTextBox->setText(strf("x{}", m_buyCount));
+  // sb2: plain digits while the player is typing, vanilla "xN" otherwise
+  if (m_countTextBox->hasFocus())
+    m_countTextBox->setText(toString(m_buyCount), false);
+  else
+    m_countTextBox->setText(strf("x{}", m_buyCount));
   updateBuyTotal();
 }
 
@@ -449,17 +464,15 @@ void MerchantPane::countTextChanged() {
   if (m_selectedIndex == NPos) {
     m_buyCount = 0;
     countChanged();
-  } else {
-    try {
-      auto countString = m_countTextBox->getText().replace("x", "");
-      if (countString.size()) {
-        m_buyCount = clamp<int>(lexicalCast<int>(countString), 1, maxBuyCount());
-        countChanged();
-      }
-    } catch (BadLexicalCast const&) {
-      m_buyCount = 1;
+  } else if (auto typed = Sb2MerchantQuantity::parse(m_countTextBox->getText())) {
+    // sb2: typed count, clamped like the arrows (1..max affordable/maxSpinCount);
+    // the text is only rewritten when it was clamped down, so "0" or "05" can be
+    // typed through, empty text keeps the previous count
+    m_buyCount = Sb2MerchantQuantity::clampCount(*typed, maxBuyCount());
+    if (m_buyCount < *typed)
       countChanged();
-    }
+    else
+      updateBuyTotal();
   }
 }
 
