@@ -1,4 +1,5 @@
 #include "StarBookmarkInterface.hpp"
+#include "StarSb2Strings.hpp"
 #include "StarGuiReader.hpp"
 #include "StarButtonWidget.hpp"
 #include "StarImageWidget.hpp"
@@ -38,10 +39,10 @@ void EditBookmarkDialog::show() {
   Pane::show();
 
   if (m_isNew) {
-    fetchChild<LabelWidget>("lblTitle")->setText("NEW BOOKMARK");
+    fetchChild<LabelWidget>("lblTitle")->setText(Sb2Strings::get("bookmark.newTitle", "NEW BOOKMARK"));
     fetchChild<ButtonWidget>("remove")->hide();
   } else {
-    fetchChild<LabelWidget>("lblTitle")->setText("EDIT BOOKMARK");
+    fetchChild<LabelWidget>("lblTitle")->setText(Sb2Strings::get("bookmark.editTitle", "EDIT BOOKMARK"));
     fetchChild<ButtonWidget>("remove")->show();
   }
 

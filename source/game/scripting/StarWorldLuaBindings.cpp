@@ -1,4 +1,5 @@
 #include "StarWorldLuaBindings.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarWorld.hpp"
 #include "StarBlocksAlongLine.hpp"
@@ -13,6 +14,7 @@
 #include "StarProjectile.hpp"
 #include "StarRoot.hpp"
 #include "StarWorldServer.hpp"
+#include "StarPowerGrid.hpp"
 #include "StarWorldClient.hpp"
 #include "StarWorldTemplate.hpp"
 #include "StarWorldParameters.hpp"
@@ -1805,7 +1807,15 @@ namespace LuaBindings {
     
     if (auto container = world->get<ContainerObject>(entityId)) {
       auto toConsume = ItemDescriptor(items);
-      return container->consumeItems(toConsume).result();
+      auto result = container->consumeItems(toConsume).result();
+      // sb2: F17 fuel counter for registered generators
+      if (result && *result) {
+        if (auto worldServer = dynamic_cast<WorldServer*>(world)) {
+          if (auto const& grid = worldServer->powerGrid(); grid && grid->enabled())
+            grid->countFuel(entityId, toConsume.name(), toConsume.count());
+        }
+      }
+      return result;
     }
 
     return {};
@@ -1817,7 +1827,18 @@ namespace LuaBindings {
     
     if (auto container = world->get<ContainerObject>(entityId)) {
       if (offset < container->containerSize()) {
-        return container->consumeItems(offset, count).result();
+        // sb2: F17 fuel counter for registered generators
+        String itemName;
+        if (auto item = container->itemBag()->at(offset))
+          itemName = item->name();
+        auto result = container->consumeItems(offset, count).result();
+        if (result && *result && !itemName.empty() && count > 0) {
+          if (auto worldServer = dynamic_cast<WorldServer*>(world)) {
+            if (auto const& grid = worldServer->powerGrid(); grid && grid->enabled())
+              grid->countFuel(entityId, itemName, (uint64_t)count);
+          }
+        }
+        return result;
       }
     }
 
@@ -2010,6 +2031,12 @@ namespace LuaBindings {
     if (!world->connectionHasPermission(callerConnection(caller), WorldPermissionType::Interact))
       if (world->connectionHasPermission(entity->originConnection(), WorldPermissionType::Interact))
         return {};
+    // sb2: F18 count and time callScriptedEntity per target entity
+    if (int64_t sb2Start = Sb2ScriptTiming::begin(world, true)) {
+      auto result = entity->callScript(function, args);
+      Sb2ScriptTiming::endScriptedCall(sb2Start, world, entityId);
+      return result;
+    }
     return entity->callScript(function, args);
   }
 

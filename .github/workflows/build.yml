@@ -25,6 +25,10 @@ on:
         type: boolean
         description: macOS
         default: false
+      sb2_release:
+        type: boolean
+        description: sb2 release zips (sb2-engine-<platform>-<sha>.zip, no game assets)
+        default: false
 
   push:
     paths:
@@ -111,6 +115,18 @@ jobs:
           scripts/ci/windows/assemble.bat
           ren client.zip OpenStarbound-Windows-Client.zip
           ren server.zip OpenStarbound-Windows-Server.zip
+
+      - name: Package sb2 release (Windows)
+        if: ${{ (github.event_name == 'workflow_dispatch') && (inputs.sb2_release == true) }}
+        working-directory: ${{ github.workspace }}
+        run: python scripts/sb2/make_release.py --platform windows --client client_distribution --server server_distribution --out sb2-release
+
+      - name: Upload sb2 release (Windows)
+        if: ${{ (github.event_name == 'workflow_dispatch') && (inputs.sb2_release == true) }}
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: sb2-engine-windows-${{ github.sha }}
+          path: sb2-release/*.zip
 
       - name: Prepare Artifacts
         working-directory: ${{ github.workspace }}
@@ -262,6 +278,18 @@ jobs:
           scripts/ci/linux/assemble.sh
           mv -v client.tar.lz OpenStarbound-Linux-GCC-Client.tar.lz
           mv -v server.tar.lz OpenStarbound-Linux-GCC-Server.tar.lz
+
+      - name: Package sb2 release (Linux)
+        if: ${{ (github.event_name == 'workflow_dispatch') && (inputs.sb2_release == true) }}
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/sb2/make_release.py --platform linux --client client_distribution --server server_distribution --out sb2-release
+
+      - name: Upload sb2 release (Linux)
+        if: ${{ (github.event_name == 'workflow_dispatch') && (inputs.sb2_release == true) }}
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: sb2-engine-linux-${{ github.sha }}
+          path: sb2-release/*.zip
 
       - name: Upload Client Files
         uses: actions/upload-artifact@v7.0.1

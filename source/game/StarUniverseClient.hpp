@@ -13,6 +13,7 @@
 #include "StarLuaComponents.hpp"
 #include "StarUniverse.hpp"
 #include "StarLockFile.hpp"
+#include "StarUniverseBroadcast.hpp"
 
 // TODO: make this more thread safe
 
@@ -152,6 +153,8 @@ private:
   void setPause(bool pause);
 
   void handlePackets(List<PacketPtr> const& packets);
+  void handleUniverseBroadcast(String const& message, JsonArray const& args);
+  void deliverPendingBroadcasts();
   void reset();
   
   mutable RecursiveMutex m_mutex;
@@ -188,6 +191,8 @@ private:
   int64_t m_storageTriggerDeadline;
 
   List<ChatReceivedMessage> m_pendingMessages;
+  // Broadcasts waiting for the main player to be in a world.
+  UniverseBroadcastQueue m_pendingBroadcasts;
 
   Maybe<String> m_disconnectReason;
 
