@@ -103,6 +103,9 @@ LuaMethods<CanvasWidgetPtr> LuaUserDataMethods<CanvasWidgetPtr>::make() {
   methods.registerMethod("setLayer", [](CanvasWidgetPtr canvasWidget, String name, Json spec) {
     canvasWidget->setLayer(name, spec);
   });
+  methods.registerMethod("drawLayer", [](CanvasWidgetPtr canvasWidget, String name) {
+    canvasWidget->drawLayer(name);
+  });
   methods.registerMethod("setLayerTransform", [](CanvasWidgetPtr canvasWidget, String name, Json transform) {
     canvasWidget->setLayerTransform(name, transform);
   });

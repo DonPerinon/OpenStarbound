@@ -178,6 +178,9 @@ public:
     bool visible = true;
     CanvasLayerRaster raster;
     uint64_t revision = 0;
+    // Frame number in which the layer was placed into the immediate draw
+    // list by drawLayer (see beginFrame / markInline).
+    uint64_t inlineFrame = 0;
   };
 
   // Optional check run on every sprite / dot image path before a layer is
@@ -196,11 +199,25 @@ public:
   Layer const* layer(String const& name) const;
   OrderedHashMap<String, Layer> const& layers() const;
 
+  // sb2: drawLayer support (F14 follow-up). Throws CanvasLayerException
+  // ("no such layer") for an unknown name; used when the script calls
+  // canvas:drawLayer so the error points at the call.
+  void requireLayer(String const& name) const;
+  // Per render pass: beginFrame() starts a new frame, markInline() records a
+  // layer that the immediate draw list draws itself (returns false for an
+  // unknown name, e.g. removed after the drawLayer call). A layer marked in
+  // the current frame is skipped at its z position (drawnAtZ), so it is drawn
+  // exactly where drawLayer put it. No allocation.
+  void beginFrame();
+  bool markInline(String const& name);
+  bool drawnAtZ(Layer const& layer, CanvasLayerSpec::Z z) const;
+
 private:
   Layer& get(String const& name);
 
   OrderedHashMap<String, Layer> m_layers;
   uint64_t m_nextRevision = 1;
+  uint64_t m_frame = 1;
 };
 
 }

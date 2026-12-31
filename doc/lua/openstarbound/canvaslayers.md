@@ -2,7 +2,7 @@
 
 `CanvasWidget` userdata (from `widget.bindCanvas` or `interface.bindCanvas`) has retained overlay layers. A layer is a cell grid with a palette, checkerboard patterns and 1–4 px borders, pixel circles, pixel lines, moving dots, sprites and boxed labels. You send it once. The engine rasterises it in C++ into a nearest-filtered texture in native interface pixels and draws it every frame. You do not re-issue thousands of `drawRect` calls each frame.
 
-- Layers **survive `canvas:clear()`**. Each layer is drawn below (`z = "under"`) or above (`z = "over"`) the immediate `draw*` calls of the frame. Layers with the same `z` are drawn in creation order; replacing a layer keeps its place.
+- Layers **survive `canvas:clear()`**. Each layer is drawn below (`z = "under"`) or above (`z = "over"`) the immediate `draw*` calls of the frame. Layers with the same `z` are drawn in creation order; replacing a layer keeps its place. `canvas:drawLayer(name)` draws a layer between two immediate calls instead (below).
 - Panning (`origin` / `offset`) only moves the texture. Only a **scale** change re-rasterises the layer.
 - All pixel art is drawn in interface px and scaled by the interface scale (1–4), so at scale 3 every layer pixel is a sharp 3×3 square. With `ignoreInterfaceScale` the layer pixels are screen pixels.
 - Feature detection: `if canvas.setLayer then ... else <Lua fallback> end`.
@@ -12,6 +12,29 @@
 #### `void` canvas:setLayer(`String` name, `Json` spec)
 
 Creates or replaces the layer `name`. A replaced layer keeps its transform and visibility unless `spec.transform` is given. Any schema or limit violation raises a Lua error that names the layer and the limit. Nothing is clipped silently. A failed call leaves the previous layer untouched.
+
+#### `void` canvas:drawLayer(`String` name)
+
+Puts the layer into the immediate draw list at the point of the call, like any other `draw*` call. Use it when the layer belongs between two things the script draws, for example a background that must not tint the territory:
+
+```lua
+canvas:clear()
+canvas:drawImage(nebula, {0, 0})   -- background
+canvas:drawLayer("territory")      -- retained layer, on top of the background
+for _, s in ipairs(stars) do       -- stars on top of the territory
+  canvas:drawImage(s.image, s.pos)
+end
+```
+
+Rules:
+
+- A layer named by `drawLayer` is drawn **only** there: it is skipped at its `z` position. This holds for as long as the call is in the draw list, i.e. until the next `canvas:clear()`. After a `clear()` without `drawLayer`, the layer is back at its `z` position.
+- Calling `drawLayer` twice for the same layer draws it twice.
+- A hidden layer (`setLayerVisible(name, false)`) is not drawn by `drawLayer` either.
+- An unknown name raises a Lua error at the call. A layer removed after the call is simply not drawn.
+- The call stores only the name. It allocates nothing per frame for names up to 15 bytes, and the layer costs the same as at its `z` position. `layerStats(name).drawMicros` includes layers drawn this way.
+
+Feature detection: `if canvas.drawLayer then ... end`. Without it, keep the layer at `z = "under"` and draw the background into the layer, or accept the tint.
 
 #### `void` canvas:setLayerTransform(`String` name, `Json` transform)
 

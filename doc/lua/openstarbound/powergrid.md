@@ -119,7 +119,13 @@ Network of the given node (object scripts: default self), or `nil`.
 
 ```
 {
+  now = 5321.4,                                                    -- grid clock (s), see below
   network = {x, y}, state = "brownout", partial = false, interval = 1.0,
+  since = 12.0,                    -- grid time this network was first seen
+  averageDraw = 312.5,             -- W really consumed on average since `since` (nil before the first settle)
+  uptime = 0.97,                   -- fraction of tracked time in ok / onBattery (nil before the first settle)
+  trackedSeconds = 5309.4,         -- time behind `uptime` (partial intervals excluded)
+  fuelPerMinute = { coalore = 1.5 },                               -- items / min, see below
   supply = 420, demand = 380, allocated = 360, deficit = 40,      -- W
   batteryStored = 12400, batteryCapacity = 20300,                  -- J
   batteryRunwaySeconds = 2040,                                     -- nil unless draining
@@ -137,13 +143,40 @@ Network of the given node (object scripts: default self), or `nil`.
 `shedAfterDeficit`: the consumer stays on while the deficit is below the
 demand of everything that is shed before it.
 
+`now` is the grid clock: seconds since the world was loaded on the server
+(the `now` of the last solve). Event `time` values use the same clock, so
+`info.now - event.time` is the age of an event ("2 min ago"). It is **not**
+`world.time()` and it restarts at 0 when the world is loaded again (the event
+log is not saved either).
+
+`since`, `averageDraw`, `uptime` and `trackedSeconds` are long run values the
+solver accumulates from numbers it already has (no extra work per step):
+
+- `averageDraw`: energy the consumers really took divided by the settled
+  time. It is the average draw, not the demand (`demand` is the current
+  demand over the last `demandWindow` seconds).
+- `uptime`: share of settled time in which the network state was `ok` or
+  `onBattery`. Intervals in `partial` count neither way.
+- They live as long as the network id (`network`, the smallest node
+  position): they restart when the world is loaded again or when the id
+  changes (the smallest node is removed, or a merge or split leaves the
+  network with another smallest node).
+
+`fuelPerMinute`: per item, the sum over the network's generators of fuel
+counted by `fuelConsumed` divided by the time since the generator was
+registered (world load or placement), in items per minute. A generator
+contributes only after 60 s. The grid does not see generator inventories, so
+it cannot estimate the fuel **reserve**; a script that knows the stock
+computes it as `stock / fuelPerMinute[item]` minutes.
+
 #### `JsonArray` powerGrid.networks()
 
 `{network, state, supply, demand, batteryStored, nodes, anyNode}` per network.
 
 #### `Json` powerGrid.stats()
 
-`{enabled, nodes, networks, topologyRebuilds}`.
+`{enabled, now, nodes, networks, topologyRebuilds}` (`now` as in
+`networkInfo`).
 
 #### `bool` powerGrid.setClass([`EntityId` entityId], `String` class, [`int` order])
 

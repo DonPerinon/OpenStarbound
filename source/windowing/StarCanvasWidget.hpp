@@ -75,6 +75,10 @@ public:
   // under ("z": "under") or over ("z": "over") the immediate draw calls of
   // the frame. Throws CanvasLayerException on schema or limit violations.
   void setLayer(String const& name, Json const& spec);
+  // Draws the retained layer at this point of the immediate draw list
+  // instead of at its z position (for as long as the call is in the list,
+  // i.e. until clear()). Throws CanvasLayerException for an unknown layer.
+  void drawLayer(String const& name);
   void setLayerTransform(String const& name, Json const& transform);
   void setLayerVisible(String const& name, bool visible);
   bool removeLayer(String const& name);
@@ -87,6 +91,7 @@ protected:
 
   // sb2: F14
   void renderLayers(Vec2F const& renderingOffset, CanvasLayerSpec::Z z);
+  void renderLayer(Vec2F const& renderingOffset, String const& name, CanvasLayerStore::Layer const& layer);
 
   void renderImage(Vec2F const& renderingOffset, String const& texName, Vec2F const& position, float scale, Vec4B const& color, bool centered);
   void renderImageRect(Vec2F const& renderingOffset, String const& texName, RectF const& texCoords, RectF const& screenCoords, Vec4B const& color);
@@ -115,8 +120,12 @@ private:
   typedef tuple<PolyF, Vec4B, float> PolyOp;
   typedef tuple<List<tuple<Vec2F, Vec2F, Vec2F>>, Vec4B> TrianglesOp;
   typedef tuple<String, TextPositioning, TextStyle> TextOp;
+  // sb2: canvas:drawLayer(name)
+  struct LayerOp {
+    String name;
+  };
 
-  typedef MVariant<RectOp, ImageOp, ImageRectOp, DrawableOp, TiledImageOp, LineOp, PolyOp, TrianglesOp, TextOp> RenderOp;
+  typedef MVariant<RectOp, ImageOp, ImageRectOp, DrawableOp, TiledImageOp, LineOp, PolyOp, TrianglesOp, TextOp, LayerOp> RenderOp;
   List<RenderOp> m_renderOps;
 
   // sb2: F14 retained layers. GPU state is kept per layer name and rebuilt

@@ -748,6 +748,27 @@ OrderedHashMap<String, CanvasLayerStore::Layer> const& CanvasLayerStore::layers(
   return m_layers;
 }
 
+void CanvasLayerStore::requireLayer(String const& name) const {
+  if (!m_layers.contains(name))
+    layerFail(name, "no such layer");
+}
+
+void CanvasLayerStore::beginFrame() {
+  ++m_frame;
+}
+
+bool CanvasLayerStore::markInline(String const& name) {
+  if (auto layer = m_layers.ptr(name)) {
+    layer->inlineFrame = m_frame;
+    return true;
+  }
+  return false;
+}
+
+bool CanvasLayerStore::drawnAtZ(Layer const& layer, CanvasLayerSpec::Z z) const {
+  return layer.visible && layer.spec.z == z && layer.inlineFrame != m_frame;
+}
+
 CanvasLayerStore::Layer& CanvasLayerStore::get(String const& name) {
   if (auto layer = m_layers.ptr(name))
     return *layer;

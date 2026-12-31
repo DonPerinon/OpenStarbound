@@ -148,6 +148,11 @@ void CanvasWidget::setLayer(String const& name, Json const& spec) {
   m_layers.setLayer(name, spec);
 }
 
+void CanvasWidget::drawLayer(String const& name) {
+  m_layers.requireLayer(name);
+  m_renderOps.append(LayerOp{name});
+}
+
 void CanvasWidget::setLayerTransform(String const& name, Json const& transform) {
   m_layers.setTransform(name, transform);
 }
@@ -185,19 +190,23 @@ Json CanvasWidget::layerStats(String const& name) const {
 }
 
 void CanvasWidget::renderLayers(Vec2F const& renderingOffset, CanvasLayerSpec::Z z) {
+  for (auto const& entry : m_layers.layers()) {
+    if (m_layers.drawnAtZ(entry.second, z))
+      renderLayer(renderingOffset, entry.first, entry.second);
+  }
+}
+
+void CanvasWidget::renderLayer(Vec2F const& renderingOffset, String const& name, CanvasLayerStore::Layer const& layer) {
   auto& context = GuiContext::singleton();
   float const s = m_ignoreInterfaceScale ? 1.0f : context.interfaceScale();
   RectF const canvasRect = RectF::withSize(renderingOffset, Vec2F(size()));
   auto& primitives = context.renderer()->immediatePrimitives();
   float const now = (float)Time::monotonicTime();
 
-  for (auto const& entry : m_layers.layers()) {
-    auto const& layer = entry.second;
-    if (!layer.visible || layer.spec.z != z)
-      continue;
+  {
     auto const& spec = layer.spec;
 
-    auto& gpu = m_layerGpu[entry.first];
+    auto& gpu = m_layerGpu[name];
     if (gpu.revision != layer.revision) {
       // Rebuild textures once per raster change (not per frame). Large
       // rasters are split into tiles no larger than MaxTextureSide.
@@ -313,13 +322,34 @@ void CanvasWidget::renderLayers(Vec2F const& renderingOffset, CanvasLayerSpec::Z
 
 void CanvasWidget::renderImpl() {
   auto renderingOffset = Vec2F(screenPosition());
+  bool const hasLayers = !m_layers.layers().empty();
+
+  // sb2: layers placed into the draw list by drawLayer are drawn there and
+  // skipped at their z position this frame.
+  if (hasLayers) {
+    m_layers.beginFrame();
+    for (auto const& op : m_renderOps) {
+      if (auto layerOp = op.ptr<LayerOp>())
+        m_layers.markInline(layerOp->name);
+    }
+  }
 
   // sb2: F14 retained layers below the immediate draw calls.
-  int64_t layerStart = m_layers.layers().empty() ? 0 : Time::monotonicMicroseconds();
+  int64_t layerStart = hasLayers ? Time::monotonicMicroseconds() : 0;
   renderLayers(renderingOffset, CanvasLayerSpec::Z::Under);
-  int64_t layerMicros = m_layers.layers().empty() ? 0 : Time::monotonicMicroseconds() - layerStart;
+  int64_t layerMicros = hasLayers ? Time::monotonicMicroseconds() - layerStart : 0;
 
   for (auto const& op : m_renderOps) {
+    if (auto layerOp = op.ptr<LayerOp>()) {
+      // Removed or hidden since the drawLayer call: nothing to draw.
+      auto layer = m_layers.layer(layerOp->name);
+      if (layer && layer->visible) {
+        layerStart = Time::monotonicMicroseconds();
+        renderLayer(renderingOffset, layerOp->name, *layer);
+        layerMicros += Time::monotonicMicroseconds() - layerStart;
+      }
+      continue;
+    }
     if (auto args = op.ptr<ImageOp>())
       tupleUnpackFunction(bind(&CanvasWidget::renderImage, this, renderingOffset, _1, _2, _3, _4, _5), *args);
     if (auto args = op.ptr<ImageRectOp>())
@@ -341,7 +371,7 @@ void CanvasWidget::renderImpl() {
   }
 
   // sb2: F14 retained layers above the immediate draw calls.
-  if (!m_layers.layers().empty()) {
+  if (hasLayers) {
     layerStart = Time::monotonicMicroseconds();
     renderLayers(renderingOffset, CanvasLayerSpec::Z::Over);
     m_layerDrawMicros = layerMicros + Time::monotonicMicroseconds() - layerStart;

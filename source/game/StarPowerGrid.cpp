@@ -753,6 +753,8 @@ void PowerGrid::classify(Network& network) {
 void PowerGrid::recordState(Network const& network, double now) {
   auto& history = m_history[network.id];
   history.seen = true;
+  if (history.since < 0.0)
+    history.since = now;
   if (history.state && *history.state == network.state)
     return;
   size_t shed = 0;
@@ -773,8 +775,22 @@ void PowerGrid::solve(double now, double elapsed) {
   elapsed = max(0.0, elapsed);
 
   // 1. Settle the interval that just ended, on the networks it ran on.
-  for (auto& network : m_networks)
+  for (auto& network : m_networks) {
+    if (elapsed > PowerEpsilon) {
+      // Long run averages: the state classified for this interval and the
+      // energy the consumers really took during it.
+      if (auto history = m_history.ptr(network.id)) {
+        history->drawJoules += network.consumed;
+        history->drawSeconds += elapsed;
+        if (network.state != PowerNetworkState::Partial) {
+          history->trackedSeconds += elapsed;
+          if (network.state == PowerNetworkState::Ok || network.state == PowerNetworkState::OnBattery)
+            history->upSeconds += elapsed;
+        }
+      }
+    }
     settle(network, elapsed);
+  }
 
   // 2. Close the demand sample of every consumer.
   for (auto& p : m_nodes) {
@@ -817,6 +833,10 @@ void PowerGrid::solve(double now, double elapsed) {
   }
   // Forget the history of networks that no longer exist.
   eraseWhere(m_history, [](auto const& p) { return !p.second.seen; });
+}
+
+double PowerGrid::now() const {
+  return m_now;
 }
 
 bool PowerGrid::isPowered(EntityId entityId) const {
@@ -891,15 +911,25 @@ Json PowerGrid::networkInfo(EntityId entityId) const {
 
   JsonArray generators;
   StringMap<uint64_t> fuel;
+  StringMap<double> fuelRate;
   for (auto id : network->outputs) {
     auto const& g = *node(id);
     generators.append(nodeSummary(g));
-    for (auto const& f : g.fuel)
+    // Each generator counts fuel from its registration on: its burn rate is
+    // its count over that time (only after a minute, earlier it is noise).
+    double lived = m_now - g.registeredAt;
+    for (auto const& f : g.fuel) {
       fuel[f.first] += f.second;
+      if (lived >= 60.0)
+        fuelRate[f.first] += (double)f.second * 60.0 / lived;
+    }
   }
   JsonObject fuelJson;
   for (auto const& f : fuel)
     fuelJson[f.first] = f.second;
+  JsonObject fuelRateJson;
+  for (auto const& f : fuelRate)
+    fuelRateJson[f.first] = f.second;
 
   // "What goes first": reverse allocation order.  A consumer stays on while
   // the deficit is below the demand of everything shed before it.
@@ -918,7 +948,16 @@ Json PowerGrid::networkInfo(EntityId entityId) const {
     others.append(nodeSummary(*node(id)));
 
   JsonArray events;
+  Json since, averageDraw, uptime;
+  double trackedSeconds = 0.0;
   if (auto history = m_history.ptr(network->id)) {
+    if (history->since >= 0.0)
+      since = history->since;
+    if (history->drawSeconds > PowerEpsilon)
+      averageDraw = history->drawJoules / history->drawSeconds;
+    trackedSeconds = history->trackedSeconds;
+    if (history->trackedSeconds > PowerEpsilon)
+      uptime = history->upSeconds / history->trackedSeconds;
     for (auto const& e : history->events)
       events.append(JsonObject{
           {"time", e.time},
@@ -934,9 +973,15 @@ Json PowerGrid::networkInfo(EntityId entityId) const {
     runway = stored / drain;
 
   return JsonObject{
+    {"now", m_now},
     {"network", jsonFromVec2I(network->id)},
     {"state", PowerNetworkStateNames.getRight(network->state)},
     {"partial", network->partial},
+    {"since", since},
+    {"averageDraw", averageDraw},
+    {"uptime", uptime},
+    {"trackedSeconds", trackedSeconds},
+    {"fuelPerMinute", std::move(fuelRateJson)},
     {"interval", network->interval},
     {"supply", network->supply},
     {"demand", network->demand},
@@ -980,6 +1025,7 @@ Json PowerGrid::networks() const {
 Json PowerGrid::stats() const {
   return JsonObject{
     {"enabled", m_config.enabled},
+    {"now", m_now},
     {"nodes", m_nodes.size()},
     {"networks", m_networks.size()},
     {"topologyRebuilds", m_rebuilds}

@@ -139,6 +139,9 @@ public:
   void solve(double now, double elapsed);
 
   // Queries for monitors and world scripts
+  // Grid time in seconds: the `now` of the last solve(), the clock of the
+  // event log entries.
+  double now() const;
   Json networkInfo(EntityId entityId) const;
   Json networks() const;
   Json stats() const;
@@ -230,6 +233,13 @@ private:
     double lastFullSolve = -1.0;
     Deque<NetworkEvent> events;
     bool seen = false;
+    // sb2: long run averages for networkInfo, accumulated in solve() from
+    // values the solver already has (no extra per tick work).
+    double since = -1.0;          // grid time this network id was first seen
+    double drawJoules = 0.0;      // energy consumers really took
+    double drawSeconds = 0.0;     // settled time
+    double upSeconds = 0.0;       // settled time in ok / onBattery
+    double trackedSeconds = 0.0;  // settled time not partial
   };
 
   Node* node(EntityId entityId);

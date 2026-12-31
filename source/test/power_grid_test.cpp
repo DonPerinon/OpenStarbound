@@ -396,6 +396,60 @@ TEST(PowerGridTest, FuelCounter) {
   EXPECT_TRUE(grid.fuelConsumed(false).empty());
 }
 
+// sb2: networkInfo extras: grid clock, long run draw / uptime, fuel rate.
+TEST(PowerGridTest, InfoClockAveragesAndFuelRate) {
+  PowerGrid grid(testConfig());
+  Driver d{grid};
+  grid.addNode(1, reg(PowerNodeType::Output, "gen"), 0.0);
+  grid.addNode(2, reg(PowerNodeType::Input, "machine", 30), 0.0);
+  grid.setTopology({topo(1, 1, {2}), topo(2, 2)});
+  grid.setSupply(1, 100);
+
+  // First solve: nothing settled yet.
+  d.second({{2, 30}});
+  auto info = grid.networkInfo(1);
+  EXPECT_DOUBLE_EQ(info.getDouble("now"), 1.0);
+  EXPECT_DOUBLE_EQ(grid.now(), 1.0);
+  EXPECT_DOUBLE_EQ(grid.stats().getDouble("now"), 1.0);
+  EXPECT_DOUBLE_EQ(info.getDouble("since"), 1.0);
+  EXPECT_TRUE(info.get("averageDraw").isNull());
+  EXPECT_TRUE(info.get("uptime").isNull());
+
+  // 9 more seconds at 30 W, all ok.
+  for (int i = 0; i < 9; ++i)
+    d.second({{2, 30}});
+  info = grid.networkInfo(1);
+  EXPECT_DOUBLE_EQ(info.getDouble("now"), 10.0);
+  EXPECT_NEAR(info.getDouble("averageDraw"), 30.0, 1e-9);
+  EXPECT_DOUBLE_EQ(info.getDouble("uptime"), 1.0);
+  EXPECT_DOUBLE_EQ(info.getDouble("trackedSeconds"), 9.0);
+
+  // Generator off, no battery: the machine is shed (blackout) for 10 s.
+  grid.setSupply(1, 0);
+  for (int i = 0; i < 10; ++i)
+    d.second({{2, 30}});
+  info = grid.networkInfo(1);
+  EXPECT_EQ(info.getString("state"), "blackout");
+  // 10 s blackout out of 19 tracked; the first second after the cut still
+  // ran on the ok allocation.
+  EXPECT_NEAR(info.getDouble("uptime"), 10.0 / 19.0, 1e-9);
+  EXPECT_NEAR(info.getDouble("averageDraw"), 30.0 * 10.0 / 19.0, 1e-9);
+
+  // Event times use the same clock as now.
+  auto events = info.getArray("events");
+  ASSERT_FALSE(events.empty());
+  EXPECT_LE(events.last().getDouble("time"), info.getDouble("now"));
+  EXPECT_GE(events.last().getDouble("time"), 11.0);
+
+  // Fuel rate: none before a minute of generator life, then count / time.
+  grid.countFuel(1, "coalore", 6);
+  EXPECT_TRUE(grid.networkInfo(1).getObject("fuelPerMinute").empty());
+  for (int i = 0; i < 100; ++i)
+    d.second({});
+  info = grid.networkInfo(1);
+  EXPECT_NEAR(info.getObject("fuelPerMinute").get("coalore").toDouble(), 6.0 * 60.0 / 120.0, 1e-9);
+}
+
 TEST(PowerGridTest, Determinism) {
   auto run = [](bool reversed) {
     PowerGrid grid(testConfig());

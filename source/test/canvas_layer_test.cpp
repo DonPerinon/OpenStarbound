@@ -276,6 +276,52 @@ TEST(CanvasLayerTest, StoreLifecycleAndLimits) {
   EXPECT_NE(errorOf([&] { store.setLayer("a", withSprite); }).find("/missing.png"), NPos);
 }
 
+// sb2: canvas:drawLayer(name). A layer placed into the immediate draw list
+// is drawn there and skipped at its z position for that frame only.
+TEST(CanvasLayerTest, InlineDrawSkipsZPosition) {
+  CanvasLayerStore store;
+  store.setLayer("under", basicSpec());
+  store.setLayer("over", basicSpec().set("z", "over"));
+  using Z = CanvasLayerSpec::Z;
+  auto const& under = *store.layer("under");
+  auto const& over = *store.layer("over");
+
+  // No drawLayer: z position as before.
+  store.beginFrame();
+  EXPECT_TRUE(store.drawnAtZ(under, Z::Under));
+  EXPECT_FALSE(store.drawnAtZ(under, Z::Over));
+  EXPECT_TRUE(store.drawnAtZ(over, Z::Over));
+
+  // drawLayer("under") this frame: not drawn at its z position, the other
+  // layer is unaffected.
+  store.beginFrame();
+  EXPECT_TRUE(store.markInline("under"));
+  EXPECT_FALSE(store.drawnAtZ(*store.layer("under"), Z::Under));
+  EXPECT_TRUE(store.drawnAtZ(*store.layer("over"), Z::Over));
+
+  // The mark lasts one frame: next frame without drawLayer the z position is
+  // back.
+  store.beginFrame();
+  EXPECT_TRUE(store.drawnAtZ(*store.layer("under"), Z::Under));
+
+  // Hidden layers are not drawn at their z position either.
+  store.setVisible("over", false);
+  store.beginFrame();
+  EXPECT_FALSE(store.drawnAtZ(*store.layer("over"), Z::Over));
+
+  // Unknown names: an error at the drawLayer call, false at render time
+  // (removed after the call).
+  EXPECT_NE(errorOf([&] { store.requireLayer("nope"); }).find("no such layer"), NPos);
+  EXPECT_EQ(errorOf([&] { store.requireLayer("under"); }), "");
+  EXPECT_FALSE(store.markInline("nope"));
+
+  // Replacing a layer keeps working with the mark recomputed per frame.
+  store.setLayer("under", basicSpec());
+  store.beginFrame();
+  EXPECT_TRUE(store.markInline("under"));
+  EXPECT_FALSE(store.drawnAtZ(*store.layer("under"), Z::Under));
+}
+
 TEST(CanvasLayerTest, LuaShapedInput) {
   // Lua converts {} to an empty object and Lua arrays with integer keys to
   // arrays; patterns as a Lua array use position k (1-based) as value k.
