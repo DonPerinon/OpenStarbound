@@ -1,4 +1,5 @@
 #include "StarObject.hpp"
+#include "StarSb2ScriptTiming.hpp"
 #include "StarDataStreamExtra.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarWorld.hpp"
@@ -411,7 +412,13 @@ void Object::update(float dt, uint64_t) {
     m_networkedAnimator->update(dt, nullptr);
     m_networkedAnimator->setFlipped(direction() == Direction::Left, m_animationCenterLine);
 
+    // sb2: F18 script update timing
+    int64_t sb2Start = Sb2ScriptTiming::begin(world(), m_scriptComponent.updateReady());
     m_scriptComponent.update(m_scriptComponent.updateDt(dt));
+    if (sb2Start)
+      Sb2ScriptTiming::end(sb2Start, world(), this, [&]() {
+          return Sb2ScriptStats::EntityInfo{"object", name(), Sb2ScriptTiming::joinScripts(m_scriptComponent.scripts())};
+        });
 
   } else {
     m_networkedAnimator->update(dt, &m_networkedAnimatorDynamicTarget);

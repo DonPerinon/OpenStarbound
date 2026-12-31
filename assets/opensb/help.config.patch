@@ -9,6 +9,10 @@
     "admin" : "Usage /admin [playerSpecifier]. Enables or disables admin mode for yourself or the specified player, which enables all crafting recipes, prevents damage or energy loss, and allows access to admin-only commands."
   },
 
+  "adminCommands": {
+    "sb2perf": "Usage /sb2perf [show|on|off|reset|dump]. Starbound 2.0 script update timing per scripted entity: show prints totals per world, top 15 script paths and top 10 entities over the rolling window; dump writes <storage>/sb2_perf/<timestamp>.json and _paths.csv."
+  },
+
   "openSbDebugCommands": {
     "run": "Usage /run <lua>. Executes a script on the player and outputs the return value to chat."
   },
