@@ -122,6 +122,10 @@ public:
 
   void breakObject(bool smash = true);
 
+  // sb2: F17 sets an instance parameter from C++ (same as the Lua
+  // object.setConfigParameter), used to persist the power grid class.
+  void setConfigParameter(String const& key, Json const& value);
+
   virtual size_t nodeCount(WireDirection direction) const override;
   virtual Vec2I nodePosition(WireNode wireNode) const override;
   virtual List<WireConnection> connectionsForNode(WireNode wireNode) const override;

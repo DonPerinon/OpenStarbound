@@ -13,6 +13,7 @@
 #include "StarProjectile.hpp"
 #include "StarRoot.hpp"
 #include "StarWorldServer.hpp"
+#include "StarPowerGrid.hpp"
 #include "StarWorldClient.hpp"
 #include "StarWorldTemplate.hpp"
 #include "StarWorldParameters.hpp"
@@ -1805,7 +1806,15 @@ namespace LuaBindings {
     
     if (auto container = world->get<ContainerObject>(entityId)) {
       auto toConsume = ItemDescriptor(items);
-      return container->consumeItems(toConsume).result();
+      auto result = container->consumeItems(toConsume).result();
+      // sb2: F17 fuel counter for registered generators
+      if (result && *result) {
+        if (auto worldServer = dynamic_cast<WorldServer*>(world)) {
+          if (auto const& grid = worldServer->powerGrid(); grid && grid->enabled())
+            grid->countFuel(entityId, toConsume.name(), toConsume.count());
+        }
+      }
+      return result;
     }
 
     return {};
@@ -1817,7 +1826,18 @@ namespace LuaBindings {
     
     if (auto container = world->get<ContainerObject>(entityId)) {
       if (offset < container->containerSize()) {
-        return container->consumeItems(offset, count).result();
+        // sb2: F17 fuel counter for registered generators
+        String itemName;
+        if (auto item = container->itemBag()->at(offset))
+          itemName = item->name();
+        auto result = container->consumeItems(offset, count).result();
+        if (result && *result && !itemName.empty() && count > 0) {
+          if (auto worldServer = dynamic_cast<WorldServer*>(world)) {
+            if (auto const& grid = worldServer->powerGrid(); grid && grid->enabled())
+              grid->countFuel(entityId, itemName, (uint64_t)count);
+          }
+        }
+        return result;
       }
     }
 

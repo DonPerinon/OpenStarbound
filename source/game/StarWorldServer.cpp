@@ -1,9 +1,12 @@
 #include "StarWorldServer.hpp"
 #include "StarLogging.hpp"
+#include "StarTime.hpp"
 #include "StarIterator.hpp"
 #include "StarDataStreamExtra.hpp"
 #include "StarBiome.hpp"
 #include "StarWireProcessor.hpp"
+#include "StarPowerGrid.hpp"
+#include "StarPowerGridLuaBindings.hpp"
 #include "StarWireEntity.hpp"
 #include "StarWorldImpl.hpp"
 #include "StarWorldGeneration.hpp"
@@ -176,6 +179,8 @@ void WorldServer::initLua(UniverseServer* universe) {
     }
 
     m_scriptContexts.set(p.first, scriptComponent);
+    // sb2: F17 world level grid queries (networks, networkInfo, setClass, fuelConsumed)
+    scriptComponent->addCallbacks("powerGrid", LuaBindings::makePowerGridCallbacks(this, NullEntityId));
     scriptComponent->init(this);
   }
 }
@@ -1008,6 +1013,18 @@ void WorldServer::update(float dt) {
   if (shouldRunThisStep("wiringUpdate"))
     m_wireProcessor->process();
 
+  // sb2: F17 power grid step, after the wiring pass so networks are loaded
+  // together.  Frequency from fidelity "powerGridUpdate" (default once a
+  // second at 60 steps/s); the solver uses the real elapsed time.
+  if (m_powerGrid && m_powerGrid->enabled()) {
+    m_powerGridElapsed += dt;
+    Vec2U timing = jsonToVec2U(m_fidelityConfig.opt("powerGridUpdate").value(JsonArray{60, 7}));
+    if (timing[0] > 0 && (m_currentStep + timing[1]) % timing[0] == 0) {
+      updatePowerGrid(m_powerGridElapsed);
+      m_powerGridElapsed = 0.0;
+    }
+  }
+
   m_sky->update(dt);
 
   StringMap<List<RectI>> weatherClientWindows;
@@ -1105,6 +1122,129 @@ void WorldServer::update(float dt) {
 
 WorldGeometry WorldServer::geometry() const {
   return m_geometry;
+}
+
+// sb2: F17 native power grid glue
+
+PowerGridPtr const& WorldServer::powerGrid() const {
+  return m_powerGrid;
+}
+
+bool WorldServer::registerPowerNode(EntityId entityId, Json const& config) {
+  if (!m_powerGrid || !m_powerGrid->enabled())
+    return false;
+  auto object = get<Object>(entityId);
+  if (!object)
+    return false;
+
+  PowerNodeRegistration reg;
+  String type = config.getString("type", "");
+  reg.type = PowerNodeTypeNames.maybeLeft(type).value(PowerNodeType::Unknown);
+  reg.objectName = object->name();
+  auto isNumber = [](Json const& j) { return j.isType(Json::Type::Float) || j.isType(Json::Type::Int); };
+  auto requiredPower = object->configValue("isn_requiredPower", 0.0);
+  reg.requiredPower = config.getDouble("requiredPower", isNumber(requiredPower) ? requiredPower.toDouble() : 0.0);
+  reg.capacity = config.getDouble("capacity", 0.0);
+  reg.stored = config.getDouble("stored", 0.0);
+  reg.conductive = config.getBool("conductive", true);
+  reg.chargeOrder = config.getInt("chargeOrder", 0);
+  auto colonyTags = object->configValue("colonyTags", JsonArray());
+  if (colonyTags.isType(Json::Type::Array)) {
+    for (auto const& tag : colonyTags.iterateArray()) {
+      if (tag.isType(Json::Type::String))
+        reg.colonyTags.append(tag.toString());
+    }
+  }
+  auto sb2Grid = object->configValue("sb2_grid", Json());
+  if (sb2Grid.isType(Json::Type::Object)) {
+    auto cls = sb2Grid.get("class", Json());
+    if (cls.isType(Json::Type::String))
+      reg.classOverride = cls.toString();
+    auto order = sb2Grid.get("order", Json());
+    if (isNumber(order))
+      reg.order = (int)order.toInt();
+    auto chargeOrder = sb2Grid.get("chargeOrder", Json());
+    if (isNumber(chargeOrder))
+      reg.chargeOrder = (int)chargeOrder.toInt();
+  }
+  m_powerGrid->addNode(entityId, reg, m_currentTime);
+  return true;
+}
+
+bool WorldServer::setPowerNodeClass(EntityId entityId, String const& className, int order) {
+  if (!m_powerGrid || !m_powerGrid->enabled())
+    return false;
+  auto object = get<Object>(entityId);
+  if (!object || !m_powerGrid->setClass(entityId, className, order))
+    return false;
+  auto current = object->configValue("sb2_grid", JsonObject());
+  JsonObject sb2Grid = current.isType(Json::Type::Object) ? current.toObject() : JsonObject();
+  sb2Grid["v"] = 1;
+  sb2Grid["class"] = className;
+  sb2Grid["order"] = order;
+  object->setConfigParameter("sb2_grid", sb2Grid);
+  return true;
+}
+
+void WorldServer::removePowerNode(EntityId entityId) {
+  if (!m_powerGrid || !m_powerGrid->hasNode(entityId))
+    return;
+  if (auto stored = m_powerGrid->batteryStored(entityId)) {
+    if (auto object = get<Object>(entityId))
+      object->callScript("sb2_powerGridSync", {*stored});
+  }
+  m_powerGrid->removeNode(entityId);
+}
+
+void WorldServer::updatePowerGrid(double elapsed) {
+  auto start = Time::monotonicMicroseconds();
+
+  // Topology from the object wires.  Links to positions without a loaded
+  // wire entity make the network partial.
+  List<PowerNodeTopology> topology;
+  for (auto id : m_powerGrid->nodeIds()) {
+    auto object = get<Object>(id);
+    if (!object) {
+      m_powerGrid->removeNode(id);
+      continue;
+    }
+    PowerNodeTopology t;
+    t.entityId = id;
+    t.position = object->tilePosition();
+    for (auto direction : {WireDirection::Input, WireDirection::Output}) {
+      size_t count = object->nodeCount(direction);
+      for (size_t i = 0; i < count; ++i) {
+        for (auto const& connection : object->connectionsForNode({direction, i}))
+          t.links.append(connection.entityLocation);
+      }
+    }
+    topology.append(std::move(t));
+  }
+  HashSet<Vec2I> nodePositions;
+  for (auto const& t : topology)
+    nodePositions.add(t.position);
+  for (auto& t : topology) {
+    for (auto const& link : t.links) {
+      if (nodePositions.contains(link))
+        continue;
+      // Not a grid node: a non power object (ignored, as in FU) if its
+      // sector is loaded, otherwise the network is only partly loaded.
+      // WireProcessor drops connections it cannot load, so this is rare.
+      auto sector = m_worldStorage->sectorForPosition(link);
+      if (!sector || m_worldStorage->sectorLoadLevel(*sector) != SectorLoadLevel::Loaded)
+        t.missingNeighbor = true;
+    }
+  }
+  m_powerGrid->setTopology(std::move(topology));
+  m_powerGrid->solve(m_currentTime, elapsed);
+
+  for (auto const& sync : m_powerGrid->takeBatterySyncs()) {
+    if (auto object = get<Object>(sync.first))
+      object->callScript("sb2_powerGridSync", {sync.second});
+  }
+
+  auto micros = Time::monotonicMicroseconds() - start;
+  LogMap::set(strf("server_{}_power_grid", m_worldId), strf("{} nodes, {} networks, {} us", m_powerGrid->nodeIds().size(), m_powerGrid->networkCount(), micros));
 }
 
 uint64_t WorldServer::currentStep() const {
@@ -1802,6 +1942,20 @@ void WorldServer::init(bool firstTime) {
   m_tileGetterFunction = [&](Vec2I pos) -> ServerTile const& { return m_tileArray->tile(pos); };
   m_damageManager = make_shared<DamageManager>(this, ServerConnectionId);
   m_wireProcessor = make_shared<WireProcessor>(m_worldStorage);
+
+  // sb2: F17 native power grid.  Off unless /configs/sb2_grid.config says
+  // enabled; a broken config disables it loudly instead of guessing.
+  m_powerGridElapsed = 0.0;
+  try {
+    Json gridConfig;
+    if (assets->assetExists("/configs/sb2_grid.config"))
+      gridConfig = assets->json("/configs/sb2_grid.config");
+    m_powerGrid = make_shared<PowerGrid>(PowerGridConfig::fromJson(gridConfig));
+  } catch (std::exception const& e) {
+    Logger::error("[SB2] grid: config /configs/sb2_grid.config rejected, engine grid disabled (FU mode): {}", outputException(e, false));
+    m_powerGrid = make_shared<PowerGrid>(PowerGridConfig());
+  }
+
   m_luaRoot = make_shared<LuaRoot>();
   m_luaRoot->luaEngine().setNullTerminated(false);
   m_luaRoot->tuneAutoGarbageCollection(m_serverConfig.getFloat("luaGcPause"), m_serverConfig.getFloat("luaGcStepMultiplier"));
