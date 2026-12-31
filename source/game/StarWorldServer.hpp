@@ -26,6 +26,7 @@ STAR_STRUCT(SkyParameters);
 STAR_CLASS(DamageManager);
 STAR_CLASS(WireProcessor);
 STAR_CLASS(PowerGrid);
+STAR_CLASS(FieldManager);
 STAR_CLASS(EntityMap);
 STAR_CLASS(WorldStorage);
 STAR_CLASS(FallingBlocksAgent);
@@ -143,6 +144,19 @@ public:
   // Called by Object::uninit: writes the battery working copy back into the
   // object script storage and removes the node.
   void removePowerNode(EntityId entityId);
+
+  // sb2: F20 force fields.  Null when the config failed to load.
+  FieldManagerPtr const& fieldManager() const;
+  // Replaces the field manager (tests and tools; the world normally builds
+  // it from /configs/sb2_fields.config).
+  void setFieldManager(FieldManagerPtr fieldManager);
+  // Called by Object::uninit after its script uninit.
+  void removeFieldsOwnedBy(EntityId entityId);
+  // Message "sb2_fieldAbsorb" from a client that blocked one of its own
+  // projectiles: drains the field of `owner`.
+  Json absorbRemoteFieldHit(EntityId owner, JsonArray const& args);
+  // World simulation time used for field events (seconds since world load).
+  double fieldTime() const;
 
   ConnectionId connection() const override;
   WorldGeometry geometry() const override;
@@ -441,6 +455,9 @@ private:
   PowerGridPtr m_powerGrid;
   double m_powerGridElapsed = 0.0;
   void updatePowerGrid(double elapsed);
+  // sb2: F20
+  FieldManagerPtr m_fieldManager;
+  void updateFields(float dt, List<EntityId>& toRemove);
   LuaRootPtr m_luaRoot;
 
   StringMap<ScriptComponentPtr> m_scriptContexts;

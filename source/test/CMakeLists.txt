@@ -88,6 +88,7 @@ SET (star_game_tests_SOURCES
       mod_storage_test.cpp
       sb2_mod_storage_limit_test.cpp
       power_grid_test.cpp
+      force_field_test.cpp
       root_test.cpp
       sb2_strings_test.cpp
       sb2_export_writer_test.cpp
