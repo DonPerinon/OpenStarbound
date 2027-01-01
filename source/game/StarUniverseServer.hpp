@@ -56,6 +56,17 @@ public:
   List<WorldId> activeWorlds() const;
   bool isWorldActive(WorldId const& worldId) const;
 
+  // sb2: F66 world file backups (StarWorldBackup.hpp).  The file of a
+  // celestial, persistent instance or custom world; nothing for ships and
+  // temporary instance worlds.
+  Maybe<String> sb2WorldStorageFile(WorldId const& worldId) const;
+  // Backs up a world: a loaded world is synced on its own thread first, an
+  // unloaded world is copied as it is.  Throws WorldBackupException.
+  uint64_t sb2BackupWorld(WorldId const& worldId, String const& tag);
+  // Replaces the world file with a backup; refused with "loaded" while the
+  // world is active (loaded or loading).  Returns the .pre_restore path.
+  String sb2RestoreWorldBackup(WorldId const& worldId, String const& backupPath);
+
   List<ConnectionId> clientIds() const;
   List<pair<ConnectionId, int64_t>> clientIdsAndCreationTime() const;
   size_t numberOfClients() const;

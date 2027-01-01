@@ -22,6 +22,7 @@
 #include "StarUniverseBroadcast.hpp"
 #include "StarCelestialLuaBindings.hpp"
 #include "StarVersioningDatabase.hpp"
+#include "StarWorldBackup.hpp"
 
 namespace Star {
 
@@ -3313,6 +3314,67 @@ Maybe<ChainableJsonMessageResponse> UniverseServer::receiveMessage(String const&
 void UniverseServer::executeActionLater(UniverseAction action) {
   MutexLocker locker(m_actionsMutex);
   m_actions.append(action);
+}
+
+// sb2: F66 world file backups.
+Maybe<String> UniverseServer::sb2WorldStorageFile(WorldId const& worldId) const {
+  if (auto celestial = worldId.ptr<CelestialWorldId>()) {
+    if (!*celestial)
+      return {};
+    return File::relativeTo(m_storageDirectory, strf("{}.world", celestial->filename()));
+  } else if (auto instance = worldId.ptr<InstanceWorldId>()) {
+    auto worldConfig = Root::singleton().assets()->json("/instance_worlds.config").opt(instance->instance);
+    if (!worldConfig || !worldConfig->getBool("persistent", false))
+      return {};
+    // Same name as instanceWorldPromise gives a persistent instance world.
+    String identifier = instance->instance;
+    if (instance->uuid)
+      identifier = strf("{}-{}", identifier, instance->uuid->hex());
+    if (instance->level)
+      identifier = strf("{}-{}", identifier, instance->level.value());
+    return File::relativeTo(m_storageDirectory, strf("unique-{}.world", identifier));
+  } else if (auto custom = worldId.ptr<CustomWorldId>()) {
+    if (custom->contains("../") || custom->contains("..\\"))
+      return {};
+    return File::relativeTo(m_storageDirectory, strf("custom_{}.world", *custom));
+  }
+  return {};
+}
+
+uint64_t UniverseServer::sb2BackupWorld(WorldId const& worldId, String const& tag) {
+  auto file = sb2WorldStorageFile(worldId);
+  if (!file)
+    throw WorldBackupException(strf("world {} has no world file to back up (ship or temporary world)", printWorldId(worldId)));
+
+  WorldServerThreadPtr thread;
+  {
+    RecursiveMutexLocker locker(m_mainLock);
+    if (m_worlds.contains(worldId)) {
+      thread = getWorld(worldId);
+      if (!thread)
+        throw WorldBackupException(strf("world {} is still loading, try again", printWorldId(worldId)));
+    }
+  }
+
+  if (thread) {
+    uint64_t handle = 0;
+    thread->executeAction([&](WorldServerThread*, WorldServer* server) {
+        handle = server->sb2StartBackup(tag);
+      });
+    return handle;
+  }
+  return WorldBackup::start(*file, tag);
+}
+
+String UniverseServer::sb2RestoreWorldBackup(WorldId const& worldId, String const& backupPath) {
+  auto file = sb2WorldStorageFile(worldId);
+  if (!file)
+    throw WorldBackupException(strf("world {} has no world file (ship or temporary world)", printWorldId(worldId)));
+  // Held for the whole restore: no world can start loading meanwhile.
+  RecursiveMutexLocker locker(m_mainLock);
+  if (m_worlds.contains(worldId))
+    throw WorldBackupException("loaded");
+  return WorldBackup::restore(*file, WorldBackup::defaultDirectory(), backupPath);
 }
 
 }// namespace Star

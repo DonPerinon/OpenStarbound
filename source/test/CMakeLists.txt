@@ -107,6 +107,7 @@ SET (star_game_tests_SOURCES
       sb2_world_conversion_test.cpp
       sb2_system_unknown_objects_test.cpp
       sb2_world_unknown_entities_test.cpp
+      sb2_world_backup_test.cpp
       weather_domain_test.cpp
       weather_test.cpp
     )

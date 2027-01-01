@@ -62,16 +62,18 @@ WorldStorage::WorldStorage(Vec2U const& worldSize, IODevicePtr const& device, Wo
   // Creating a new world, clear any existing data.
   device->resize(0);
 
+  m_sb2Backup.attach(device);
   openDatabase(m_db, device);
 
   m_db.insert(metadataKey(), writeWorldMetadata(WorldMetadataStore{worldSize, VersionedJson()}));
-  m_db.commit();
+  m_sb2Backup.commit([this]() { m_db.commit(); });
 }
 
 WorldStorage::WorldStorage(IODevicePtr const& device, WorldGeneratorFacadePtr const& generatorFacade) : WorldStorage() {
   m_generatorFacade = generatorFacade;
   m_floatingDungeonWorld = false;
 
+  m_sb2Backup.attach(device);
   openDatabase(m_db, device);
 
   Vec2U worldSize = readWorldMetadata(*m_db.find(metadataKey())).worldSize;
@@ -98,7 +100,7 @@ WorldStorage::WorldStorage(WorldChunks const& chunks, WorldGeneratorFacadePtr co
 WorldStorage::~WorldStorage() {
   if (m_db.isOpen()) {
     unloadAll(true);
-    m_db.close();
+    m_sb2Backup.commit([this]() { m_db.close(); });
   }
 }
 
@@ -398,7 +400,9 @@ void WorldStorage::sync() {
   try {
     for (auto const& pair : m_sectorMetadata)
       syncSector(pair.first);
-    m_db.commit();
+    // sb2: F66. While a backup copies the file the commit waits for the next sync.
+    if (!m_sb2Backup.commitDeferred())
+      m_sb2Backup.commit([this]() { m_db.commit(); });
   } catch (std::exception const& e) {
     m_db.rollback();
     m_db.close();

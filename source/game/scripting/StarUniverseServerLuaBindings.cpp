@@ -3,6 +3,7 @@
 #include "StarLuaGameConverters.hpp"
 #include "StarUniverseServer.hpp"
 #include "StarExportWriter.hpp"
+#include "StarWorldBackup.hpp"
 #include "StarRoot.hpp"
 #include "StarLogging.hpp"
 
@@ -131,6 +132,58 @@ LuaCallbacks LuaBindings::makeUniverseServerCallbacks(UniverseServer* universe) 
     } catch (ExportWriterException const& e) {
       Logger::warn("UniverseServer: export refused: {}", e.what());
       return LuaTupleReturn<Maybe<String>, Maybe<String>>{Maybe<String>(), Maybe<String>(String(e.what()))};
+    }
+  });
+
+  // sb2 F66: world file backups in <storage>/sb2_backups
+  // (doc/lua/openstarbound/worldbackup.md).  Never throw into Lua.
+  typedef LuaTupleReturn<Maybe<String>, Maybe<String>> BackupResult;
+  callbacks.registerCallback("backupWorld", [universe](String const& worldId, String const& tag) -> LuaTupleReturn<Maybe<uint64_t>, Maybe<String>> {
+    try {
+      return LuaTupleReturn<Maybe<uint64_t>, Maybe<String>>(universe->sb2BackupWorld(parseWorldId(worldId), tag), Maybe<String>());
+    } catch (std::exception const& e) {
+      Logger::warn("WorldBackup: universe.backupWorld('{}', '{}') refused: {}", worldId, tag, WorldBackup::errorText(e));
+      return LuaTupleReturn<Maybe<uint64_t>, Maybe<String>>(Maybe<uint64_t>(), WorldBackup::errorText(e));
+    }
+  });
+  callbacks.registerCallback("backupStatus", [](uint64_t handle) -> BackupResult {
+    auto status = WorldBackup::statusForLua(handle);
+    return BackupResult(status.first, status.second);
+  });
+  callbacks.registerCallback("listWorldBackups", [universe](Maybe<String> const& worldId) -> Json {
+    Maybe<String> key;
+    if (worldId) {
+      Maybe<String> file;
+      try {
+        file = universe->sb2WorldStorageFile(parseWorldId(*worldId));
+      } catch (std::exception const& e) {
+        Logger::warn("WorldBackup: universe.listWorldBackups('{}'): {}", *worldId, WorldBackup::errorText(e));
+      }
+      if (!file)
+        return JsonArray();
+      key = WorldBackup::worldKey(*file);
+    }
+    JsonArray result;
+    for (auto const& entry : WorldBackup::list(WorldBackup::defaultDirectory(), key))
+      result.append(entry.toJson());
+    return result;
+  });
+  callbacks.registerCallback("restoreWorldBackup", [universe](String const& worldId, String const& path) -> LuaTupleReturn<Maybe<bool>, Maybe<String>> {
+    try {
+      String preRestore = universe->sb2RestoreWorldBackup(parseWorldId(worldId), path);
+      return LuaTupleReturn<Maybe<bool>, Maybe<String>>(true, preRestore);
+    } catch (std::exception const& e) {
+      Logger::warn("WorldBackup: universe.restoreWorldBackup('{}', '{}') refused: {}", worldId, path, WorldBackup::errorText(e));
+      return LuaTupleReturn<Maybe<bool>, Maybe<String>>(Maybe<bool>(), WorldBackup::errorText(e));
+    }
+  });
+  callbacks.registerCallback("deleteWorldBackup", [](String const& path) -> LuaTupleReturn<Maybe<bool>, Maybe<String>> {
+    try {
+      WorldBackup::remove(WorldBackup::defaultDirectory(), path);
+      return LuaTupleReturn<Maybe<bool>, Maybe<String>>(true, Maybe<String>());
+    } catch (std::exception const& e) {
+      Logger::warn("WorldBackup: universe.deleteWorldBackup('{}') refused: {}", path, WorldBackup::errorText(e));
+      return LuaTupleReturn<Maybe<bool>, Maybe<String>>(Maybe<bool>(), WorldBackup::errorText(e));
     }
   });
 

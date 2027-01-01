@@ -1,5 +1,6 @@
 #include "StarCommandProcessor.hpp"
 #include "StarSb2ScriptTiming.hpp"
+#include "StarWorldBackup.hpp"
 #include "StarLexicalCast.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarNpc.hpp"
@@ -1054,6 +1055,7 @@ const CaseInsensitiveStringMap<std::function<String(CommandProcessor*, Connectio
   add("setweather", &CommandProcessor::setWeather);
   add("setenvironmentbiome", &CommandProcessor::setEnvironmentBiome);
   add("sb2perf", &CommandProcessor::sb2Perf); // sb2: F18
+  add("sb2backup", &CommandProcessor::sb2Backup); // sb2: F66
 
 
   return map;
@@ -1104,6 +1106,67 @@ Maybe<String> CommandProcessor::localCheck(ConnectionId connectionId, String con
     return {strf("The {} command can only be used locally.", commandDescription)};
 
   return {};
+}
+
+// sb2: F66 world file backups.
+// /sb2backup list [worldId|here] | save [worldId|here] [tag] | status <handle>
+//   | restore <worldId> <file> | delete <file>
+String CommandProcessor::sb2Backup(ConnectionId connectionId, String const& argumentString) {
+  if (auto errorMsg = adminCheck(connectionId, "manage world backups"))
+    return *errorMsg;
+
+  auto arguments = m_parser.tokenizeToStringList(argumentString);
+  String sub = arguments.empty() ? String("list") : arguments[0].toLower();
+  auto worldArg = [&](size_t i) -> WorldId {
+    if (arguments.size() <= i || arguments[i].equalsIgnoreCase("here"))
+      return m_universe->clientWorld(connectionId);
+    return parseWorldId(arguments[i]);
+  };
+  String directory = WorldBackup::defaultDirectory();
+
+  try {
+    if (sub == "list") {
+      Maybe<String> key;
+      String scope = "all worlds";
+      if (arguments.size() > 1) {
+        WorldId worldId = worldArg(1);
+        auto file = m_universe->sb2WorldStorageFile(worldId);
+        if (!file)
+          return strf("sb2backup: {} has no world file", printWorldId(worldId));
+        key = WorldBackup::worldKey(*file);
+        scope = printWorldId(worldId);
+      }
+      auto entries = WorldBackup::list(directory, key);
+      String text = strf("sb2backup: {} backup(s) of {} in {}", entries.size(), scope, directory);
+      uint64_t total = 0;
+      for (auto const& entry : entries) {
+        total += entry.bytes;
+        text += strf("\n  {}  {:.1f} MB", entry.fileName, entry.bytes / (1024.0 * 1024.0));
+      }
+      if (!entries.empty())
+        text += strf("\n  total {:.1f} MB", total / (1024.0 * 1024.0));
+      return text;
+    } else if (sub == "save") {
+      WorldId worldId = worldArg(1);
+      String tag = arguments.size() > 2 ? arguments[2] : String("manual");
+      auto handle = m_universe->sb2BackupWorld(worldId, tag);
+      return strf("sb2backup: backup {} of {} started (/sb2backup status {})", handle, printWorldId(worldId), handle);
+    } else if (sub == "status" && arguments.size() > 1) {
+      auto status = WorldBackup::statusForLua(lexicalCast<uint64_t>(arguments[1]));
+      return strf("sb2backup: {} {}", status.first.value("unknown"), status.second.value(""));
+    } else if (sub == "restore" && arguments.size() > 2) {
+      WorldId worldId = parseWorldId(arguments[1]);
+      String preRestore = m_universe->sb2RestoreWorldBackup(worldId, arguments[2]);
+      return strf("sb2backup: {} restored from {}; previous file kept as {}", printWorldId(worldId), arguments[2],
+          preRestore.empty() ? String("(none)") : preRestore);
+    } else if (sub == "delete" && arguments.size() > 1) {
+      WorldBackup::remove(directory, arguments[1]);
+      return strf("sb2backup: deleted {}", arguments[1]);
+    }
+  } catch (std::exception const& e) {
+    return strf("sb2backup: {}", WorldBackup::errorText(e));
+  }
+  return "Usage /sb2backup list [worldId|here] | save [worldId|here] [tag] | status <handle> | restore <worldId> <file> | delete <file>";
 }
 
 // sb2: F18 per-entity script update timing.
