@@ -693,6 +693,8 @@ void WorldGenerator::sectorLoadLevelChanged(WorldStorage* worldStorage, Sector c
       m_worldServer->activateLiquidRegion(worldStorage->tileArray()->sectorRegion(sector));
       // sb2: F48, a sector loaded from disk gets the pending conversions
       m_worldServer->conversionSectorReady(sector);
+      // sb2: F68, legacy worlds learn their dungeon sites sector by sector
+      m_worldServer->dungeonSitesSectorReady(sector);
     }
   }
 }
@@ -889,6 +891,17 @@ void WorldGenerator::generateMicroDungeons(WorldStorage* worldStorage, ServerTil
             replaceBiomeBlocks(tile);
             tile->dungeonId = dungeonId.value(tile->dungeonId);
           }
+        }
+        // sb2: F68, a queued placement with an id marks these tiles as a site
+        if (dungeonId && !generateResult->second.empty()) {
+          RectI marked = RectI::null();
+          for (auto const& position : generateResult->second) {
+            if (marked.isNull())
+              marked = RectI(position[0], position[1], position[0], position[1]);
+            else
+              marked.combine(position);
+          }
+          m_worldServer->recordDungeonSite(*dungeonId, dungeonName, placement.position, {marked}, "queued");
         }
       }
     }

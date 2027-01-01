@@ -18,6 +18,7 @@
 #include "StarEntityDeathEvent.hpp"
 #include "StarWorldEnvironment.hpp"
 #include "StarWorldConversion.hpp"
+#include "StarDungeonSites.hpp"
 
 namespace Star {
 
@@ -268,6 +269,19 @@ public:
   // A sector was loaded or generated (WorldGenerator); it is converted on
   // the next tick.
   void conversionSectorReady(ServerTileSectorArray::Sector const& sector);
+
+  // sb2: F68 placed dungeons of the world (doc/lua/openstarbound/dungeonsites.md).
+  // Sites sorted by dungeon id, Lua shape (DungeonSites::siteToJson).
+  Json dungeonSitesJson() const;
+  // Site of a dungeon id or of the tile at a position (loaded tiles only).
+  Json dungeonSiteJson(DungeonId dungeonId) const;
+  Json dungeonSiteAtJson(Vec2I const& position) const;
+  DungeonSites const& dungeonSites() const;
+  // Records a placed dungeon (world generation, placeDungeon, queued
+  // placements with an id).
+  void recordDungeonSite(DungeonId dungeonId, String const& name, Vec2I const& anchor, List<RectI> const& boxes, String const& origin);
+  // Legacy worlds: a sector finished loading, scan it once per session.
+  void dungeonSitesSectorReady(ServerTileSectorArray::Sector const& sector);
   // F21 change: reapplyBiome leaves this tile alone.
   bool conversionKeepsTile(ServerTile const& tile) const;
   // One budgeted pass; update() calls it every tick.
@@ -610,6 +624,10 @@ private:
   Json m_conversionStateJson;
   Deque<ServerTileSectorArray::Sector> m_conversionQueue;
   HashSet<ServerTileSectorArray::Sector> m_conversionQueued;
+  // sb2: F68
+  DungeonSites m_dungeonSites;
+  HashSet<ServerTileSectorArray::Sector> m_dungeonSitesScanned;
+  Maybe<StringList> m_dungeonSiteNameGuesses;
   ConversionTickStats m_conversionLastTick;
   void queueConversionSector(ServerTileSectorArray::Sector const& sector, bool front);
   // Converts one sector for every active job that has not converted it.

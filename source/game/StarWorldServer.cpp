@@ -1956,6 +1956,9 @@ bool WorldServer::placeDungeon(String const& dungeonName, Vec2I const& position,
         worldGenerator->replaceBiomeBlocks(tile);
     }
     placed = true;
+    // sb2: F68, only placements that mark tiles with an id are sites
+    if (dungeonId)
+      recordDungeonSite(*dungeonId, dungeonName, position, generateResult->first, "script");
   }
 
   m_tileProtectionEnabled = true;
@@ -2362,6 +2365,72 @@ void WorldServer::conversionSectorReady(ServerTileSectorArray::Sector const& sec
   queueConversionSector(sector, true);
 }
 
+Json WorldServer::dungeonSitesJson() const {
+  JsonArray result;
+  for (auto const& site : m_dungeonSites.sites())
+    result.append(DungeonSites::siteToJson(site, m_protectedDungeonIds.contains(site.dungeonId)));
+  return result;
+}
+
+Json WorldServer::dungeonSiteJson(DungeonId dungeonId) const {
+  if (auto site = m_dungeonSites.site(dungeonId))
+    return DungeonSites::siteToJson(*site, m_protectedDungeonIds.contains(dungeonId));
+  return Json();
+}
+
+Json WorldServer::dungeonSiteAtJson(Vec2I const& position) const {
+  DungeonId dungeonId = m_tileArray->tile(position).dungeonId;
+  if (!isRealDungeon(dungeonId))
+    return Json();
+  return dungeonSiteJson(dungeonId);
+}
+
+DungeonSites const& WorldServer::dungeonSites() const {
+  return m_dungeonSites;
+}
+
+void WorldServer::recordDungeonSite(DungeonId dungeonId, String const& name, Vec2I const& anchor, List<RectI> const& boxes, String const& origin) {
+  if (m_dungeonSites.record(dungeonId, name, anchor, boxes, origin, (int)m_geometry.width())) {
+    auto site = m_dungeonSites.site(dungeonId);
+    Logger::info("sb2 F68: world '{}' dungeon site {} '{}' ({}) bounds {}", m_worldId, dungeonId, name, origin, site->bounds);
+  }
+}
+
+void WorldServer::dungeonSitesSectorReady(ServerTileSectorArray::Sector const& sector) {
+  if (!m_dungeonSites.legacy())
+    return;
+  if (!m_dungeonSitesScanned.add(sector))
+    return;
+  if (!m_dungeonSiteNameGuesses) {
+    StringList guesses;
+    for (auto const& dungeon : m_worldTemplate->dungeons())
+      guesses.append(dungeon.dungeon);
+    m_dungeonSiteNameGuesses = std::move(guesses);
+  }
+
+  // One pass over the sector's tiles, inclusive bounds per real dungeon id.
+  RectI region = m_tileArray->sectorRegion(sector);
+  HashMap<DungeonId, RectI> found;
+  for (int x = region.xMin(); x < region.xMax(); ++x) {
+    for (int y = region.yMin(); y < region.yMax(); ++y) {
+      DungeonId dungeonId = m_tileArray->tile({x, y}).dungeonId;
+      if (!isRealDungeon(dungeonId))
+        continue;
+      auto it = found.find(dungeonId);
+      if (it == found.end())
+        found.insert({dungeonId, RectI(x, y, x, y)});
+      else
+        it->second.combine(Vec2I(x, y));
+    }
+  }
+  for (auto const& pair : found) {
+    Maybe<String> guess;
+    if (pair.first < m_dungeonSiteNameGuesses->size())
+      guess = m_dungeonSiteNameGuesses->at(pair.first);
+    m_dungeonSites.observe(pair.first, pair.second, guess, (int)m_geometry.width());
+  }
+}
+
 bool WorldServer::conversionKeepsTile(ServerTile const& tile) const {
   if (!m_conversionConfig.enabled || !m_conversionConfig.reapplyBiomeFilter)
     return false;
@@ -2743,6 +2812,9 @@ void WorldServer::init(bool firstTime) {
 
             if (auto breathable = dungeonGenerator.definition()->breathable())
               m_dungeonIdBreathable[currentDungeonId] = *breathable;
+
+            // sb2: F68
+            recordDungeonSite(currentDungeonId, dungeon.dungeon, position, generateResult->first, "world");
 
             currentDungeonId++;
 
@@ -3958,6 +4030,12 @@ void WorldServer::readMetadata() {
 
   // sb2: F48, parsed in init() once the config is known.
   m_conversionStateJson = metadata.get("sb2Conversion", Json());
+
+  // sb2: F68.  A world saved before F68 has no record and becomes legacy;
+  // an unknown version throws so the world refuses to load.
+  m_dungeonSites = DungeonSites::fromJson(metadata.get("sb2DungeonSites", Json()), true);
+  if (m_dungeonSites.legacy())
+    Logger::info("sb2 F68: world '{}' has no recorded dungeon sites, scanning sectors as they load (legacy)", m_worldId);
 }
 
 void WorldServer::writeMetadata() {
@@ -3995,6 +4073,9 @@ void WorldServer::writeMetadata() {
   // sb2: F48, only for worlds that ever had a conversion job.
   if (m_conversionState.persistent())
     metadata = metadata.set("sb2Conversion", m_conversionState.toJson());
+  // sb2: F68, always written so an empty record is told apart from a
+  // world saved before F68.
+  metadata = metadata.set("sb2DungeonSites", m_dungeonSites.toJson());
 
   m_worldStorage->setWorldMetadata(versioningDatabase->makeCurrentVersionedJson("WorldMetadata", metadata));
 }

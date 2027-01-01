@@ -588,6 +588,18 @@ namespace LuaBindings {
           return serverWorld->dormancyInfo(entityId).value();
         });
 
+      // sb2: F68 placed dungeons of the world (doc/lua/openstarbound/dungeonsites.md).
+      // Read only, no permission check; cost O(sites) per call.
+      callbacks.registerCallback("dungeonSites", [serverWorld]() -> Json {
+          return serverWorld->dungeonSitesJson();
+        });
+      callbacks.registerCallback("dungeonSite", [serverWorld](DungeonId dungeonId) -> Json {
+          return serverWorld->dungeonSiteJson(dungeonId);
+        });
+      callbacks.registerCallback("dungeonSiteAt", [serverWorld](Vec2I position) -> Json {
+          return serverWorld->dungeonSiteAtJson(position);
+        });
+
       // sb2: F48 lazy area conversion (doc/lua/openstarbound/worldconversion.md).
       callbacks.registerCallback("queueConversion", [serverWorld, environmentResult, environmentAllowed](Json spec) {
           if (!environmentAllowed())
