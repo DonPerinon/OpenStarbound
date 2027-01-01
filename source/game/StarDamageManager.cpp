@@ -76,7 +76,11 @@ void DamageManager::update(float dt) {
       damageIt.remove();
   }
 
+  // sb2: F64 dormant entities neither deal nor take damage
+  bool anyDormant = m_world->hasDormantEntities();
   m_world->forAllEntities([&](EntityPtr const& causingEntity) {
+    if (anyDormant && m_world->isEntityDormant(causingEntity->entityId()))
+      return;
     for (auto& damageSource : causingEntity->damageSources()) {
       if (damageSource.trackSourceEntity)
         damageSource.translate(causingEntity->position());
@@ -133,6 +137,9 @@ void DamageManager::pushRemoteHitRequest(RemoteHitRequest const& remoteHitReques
 
   if (auto causingEntity = m_world->entity(remoteHitRequest.causingEntityId)) {
     starAssert(causingEntity->isMaster());
+    // sb2: F64
+    if (m_world->isEntityDormant(causingEntity->entityId()))
+      return;
     causingEntity->hitOther(remoteHitRequest.targetEntityId, remoteHitRequest.damageRequest);
   }
 }
@@ -143,6 +150,10 @@ void DamageManager::pushRemoteDamageRequest(RemoteDamageRequest const& remoteDam
 
   if (auto targetEntity = m_world->entity(remoteDamageRequest.targetEntityId)) {
     starAssert(targetEntity->isMaster());
+    // sb2: F64 a dormant entity cannot be damaged (a client may still see one
+    // that is dormant but not hidden)
+    if (m_world->isEntityDormant(targetEntity->entityId()))
+      return;
     for (auto& damageNotification : targetEntity->applyDamage(remoteDamageRequest.damageRequest))
       addDamageNotification({remoteDamageRequest.damageRequest.sourceEntityId, std::move(damageNotification)});
   }
@@ -176,8 +187,13 @@ List<DamageNotification> DamageManager::pullPendingNotifications() {
 
 SmallList<pair<EntityId, HitType>, 4> DamageManager::queryHit(DamageSource const& source, EntityId causingId) const {
   SmallList<pair<EntityId, HitType>, 4> resultList;
-  auto doQueryHit = [&source, &resultList, causingId, this](EntityPtr const& targetEntity) {
+  bool anyDormant = m_world->hasDormantEntities();
+  auto doQueryHit = [&source, &resultList, causingId, anyDormant, this](EntityPtr const& targetEntity) {
     if (targetEntity->entityId() == causingId)
+      return;
+
+    // sb2: F64 hit tests skip dormant entities
+    if (anyDormant && m_world->isEntityDormant(targetEntity->entityId()))
       return;
 
     if (!source.team.canDamage(targetEntity->getTeam(), targetEntity->entityId() == source.sourceEntityId))

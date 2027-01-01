@@ -11,6 +11,14 @@ bool World::isClient() const {
   return !isServer();
 }
 
+bool World::hasDormantEntities() const {
+  return false;
+}
+
+bool World::isEntityDormant(EntityId) const {
+  return false;
+}
+
 List<EntityPtr> World::entityQuery(RectF const& boundBox, EntityFilter selector) const {
   List<EntityPtr> list;
   forEachEntity(boundBox, [&](EntityPtr const& entity) {

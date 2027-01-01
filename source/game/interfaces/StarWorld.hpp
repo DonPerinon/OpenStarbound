@@ -158,6 +158,13 @@ public:
   // either be EntityId or a uniqueId.
   virtual RpcPromise<Json> sendEntityMessage(Variant<EntityId, String> const& entity, String const& message, JsonArray const& args = {}) = 0;
 
+  // sb2: F64 temporary entity dormancy (WorldServer::setEntitiesDormant).  A
+  // dormant entity is not updated, cannot be hit and is left out of script
+  // entity queries.  Only a server world has dormant entities; the defaults
+  // (nothing is dormant) are what every client world uses.
+  virtual bool hasDormantEntities() const;
+  virtual bool isEntityDormant(EntityId entityId) const;
+
   // Helper non-virtual methods.
 
   bool isServer() const;

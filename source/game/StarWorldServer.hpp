@@ -179,6 +179,41 @@ public:
   // World simulation time used for field events (seconds since world load).
   double fieldTime() const;
 
+  // sb2: F64 temporary entity dormancy (docs/station-assault.md 3.7.2 in the
+  // sb2 mod, doc/lua/openstarbound/entitydormancy.md).  A dormant npc or
+  // monster is not updated (script, AI, movement, status), cannot be hit,
+  // is left out of script entity queries unless asked for, refuses
+  // interaction and entity messages, and with `hidden` is not sent to
+  // clients.  Its state is untouched.  Dormancy is runtime only: it is never
+  // written to the world, so a saved or unloaded entity is awake when loaded
+  // again.
+  struct DormancyOptions {
+    // Seconds of world time after which the entity wakes by itself.
+    double wakeAfter = 1800.0;
+    String tag;
+    bool hidden = true;
+  };
+  struct DormancyResult {
+    List<EntityId> ok;
+    List<pair<EntityId, String>> skipped;
+  };
+  static double const DormancyMaxWakeAfter;
+  // Throws StarException on invalid options (wakeAfter <= 0 or not a number,
+  // tag not a string, hidden not a bool, unknown key).
+  static DormancyOptions parseDormancyOptions(Json const& options);
+  // Puts to sleep (dormant = true) or wakes the given entities.  Only master
+  // npcs and monsters can sleep; everything else is skipped with a reason
+  // ("not_found", "not_master", "kind:<type>").  Sleeping an already dormant
+  // entity replaces its options; waking an awake entity is ok.  One log line
+  // per call.
+  DormancyResult setEntitiesDormant(List<EntityId> const& entityIds, bool dormant, DormancyOptions const& options);
+  bool hasDormantEntities() const override;
+  bool isEntityDormant(EntityId entityId) const override;
+  // Dormant entity ids, optionally only those with the given tag.
+  List<EntityId> dormantEntities(Maybe<String> const& tag = {}) const;
+  // {tag, hidden, wakeIn} of a dormant entity.
+  Maybe<Json> dormancyInfo(EntityId entityId) const;
+
   // sb2: F47 runtime change of the world environment (docs/terraforming.md
   // in the sb2 mod).  Off unless /configs/sb2_environment.config enables it.
   // Setters return the reason when nothing changed (disabled, no visitable
@@ -544,6 +579,21 @@ private:
   // sb2: F20
   FieldManagerPtr m_fieldManager;
   void updateFields(float dt, List<EntityId>& toRemove);
+  // sb2: F64
+  struct DormantEntry {
+    // Identity of the entity that was put to sleep (its id may be reused by
+    // another entity after it leaves the world).
+    weak_ptr<Entity> entity;
+    String tag;
+    bool hidden = true;
+    double wakeAt = 0.0;
+  };
+  HashMap<EntityId, DormantEntry> m_dormantEntities;
+  bool isEntityDormant(EntityPtr const& entity) const;
+  bool isEntityHiddenDormant(EntityPtr const& entity) const;
+  // Once per tick: forgets entries whose entity left the world and wakes
+  // entries whose wakeAfter ran out.
+  void updateDormancy();
   // sb2: F47
   WorldEnvironmentConfig m_environmentConfig;
   WorldEnvironmentState m_environmentState;

@@ -835,6 +835,9 @@ void WorldServer::handleIncomingPackets(ConnectionId clientId, List<PacketPtr> c
 
       if (!entity) {
         clientInfo->outgoingPackets.append(make_shared<EntityMessageResponsePacket>(makeLeft("Unknown entity"), entityMessagePacket->uuid));
+      } else if (isEntityDormant(entity)) {
+        // sb2: F64 a dormant entity takes no messages
+        clientInfo->outgoingPackets.append(make_shared<EntityMessageResponsePacket>(makeLeft("Entity is dormant"), entityMessagePacket->uuid));
       } else {
         if (entity->isMaster()) {
           if (canInteract || !connectionHasPermission(entity->originConnection(),WorldPermissionType::Interact)) {
@@ -999,8 +1002,19 @@ void WorldServer::update(float dt) {
   if (doBreakChecks)
     m_needsGlobalBreakCheck = false;
 
+  // sb2: F64 forget dormant entities that left the world, wake expired ones
+  if (!m_dormantEntities.empty())
+    updateDormancy();
+
   List<EntityId> toRemove;
   m_entityMap->updateAllEntities([&](EntityPtr const& entity) {
+      // sb2: F64 a dormant entity is not simulated at all
+      if (!m_dormantEntities.empty() && isEntityDormant(entity)) {
+        if (entity->shouldDestroy() && entity->entityMode() == EntityMode::Master)
+          toRemove.append(entity->entityId());
+        return;
+      }
+
       entity->update(dt, m_currentStep);
 
       if (auto tileEntity = as<TileEntity>(entity)) {
@@ -1474,7 +1488,8 @@ void WorldServer::updateFields(float dt, List<EntityId>& toRemove) {
     for (auto const& region : fields.queryRegions(false)) {
       m_entityMap->forEachEntity(region, [&](EntityPtr const& entity) {
           auto type = entity->entityType();
-          if ((type == EntityType::Monster || type == EntityType::Npc) && entity->isMaster() && seen.add(entity->entityId())) {
+          // sb2: F64 dormant actors are frozen, fields do not push them
+          if ((type == EntityType::Monster || type == EntityType::Npc) && entity->isMaster() && !isEntityDormant(entity) && seen.add(entity->entityId())) {
             if (auto actor = as<ActorEntity>(entity))
               actors.append(std::move(actor));
           }
@@ -3267,6 +3282,10 @@ void WorldServer::queueUpdatePackets(ConnectionId clientId, bool sendRemoteUpdat
   HashSet<EntityPtr> monitoredEntities;
   for (auto const& monitoredRegion : clientInfo->monitoringRegions(m_entityMap))
     monitoredEntities.addAll(m_entityMap->entityQuery(RectF(monitoredRegion)));
+  // sb2: F64 hidden dormant entities leave the client's view like entities
+  // out of range (EntityDestroy without death) and come back when woken.
+  if (!m_dormantEntities.empty())
+    eraseWhere(monitoredEntities, [this](EntityPtr const& entity) { return isEntityHiddenDormant(entity); });
 
   auto entityFactory = Root::singleton().entityFactory();
   auto outOfMonitoredRegionsEntities = HashSet<EntityId>::from(clientInfo->clientSlavesNetVersion.keys());
@@ -3502,6 +3521,17 @@ void WorldServer::removeEntity(EntityId entityId, bool andDie) {
 
   if (auto tileEntity = as<TileEntity>(entity))
     updateTileEntityTiles(tileEntity, true);
+
+  // sb2: F64
+  if (auto dormant = m_dormantEntities.ptr(entityId)) {
+    if (dormant->entity.lock() == entity) {
+      if (andDie)
+        Logger::warn("sb2 F64: world '{}' dormant entity {} (tag '{}') died while dormant", m_worldId, entityId, dormant->tag);
+      else
+        Logger::info("sb2 F64: world '{}' dormant entity {} (tag '{}') was removed while dormant", m_worldId, entityId, dormant->tag);
+      m_dormantEntities.remove(entityId);
+    }
+  }
 
   if (andDie && entityDeathReported(entity->entityType()))
     queueEntityDeath(entity);
@@ -3781,6 +3811,9 @@ RpcPromise<Json> WorldServer::sendEntityMessage(Variant<EntityId, String> const&
 
   if (!entity) {
     return RpcPromise<Json>::createFailed("Unknown entity");
+  } else if (isEntityDormant(entity)) {
+    // sb2: F64 a dormant entity takes no messages
+    return RpcPromise<Json>::createFailed("Entity is dormant");
   } else if (entity->isMaster()) {
     if (auto resp = entity->receiveMessage(ServerConnectionId, message, args)) {
       if (resp->is<Json>())
@@ -4001,7 +4034,11 @@ bool WorldServer::canReachEntity(Vec2F const& position, float radius, EntityId t
 }
 
 RpcPromise<InteractAction> WorldServer::interact(InteractRequest const& request) {
-  if (auto entity = as<InteractiveEntity>(m_entityMap->entity(request.targetId)))
+  auto target = m_entityMap->entity(request.targetId);
+  // sb2: F64 a dormant entity cannot be interacted with
+  if (target && isEntityDormant(target))
+    return RpcPromise<InteractAction>::createFulfilled(InteractAction());
+  if (auto entity = as<InteractiveEntity>(target))
     return RpcPromise<InteractAction>::createFulfilled(entity->interact(request));
   else
     return RpcPromise<InteractAction>::createFulfilled(InteractAction());

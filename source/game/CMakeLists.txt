@@ -468,6 +468,7 @@ SET (star_game_SOURCES
     StarWorldEnvironment.cpp
     StarWorldConversion.cpp
     StarWorldServer.cpp
+    StarWorldServerDormancy.cpp
     StarWorldServerThread.cpp
     StarWorldStorage.cpp
     StarWorldStructure.cpp

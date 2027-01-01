@@ -77,6 +77,9 @@ namespace LuaBindings {
     List<LuaValue> callScriptArgs = options.get<Maybe<List<LuaValue>>>("callScriptArgs").value();
     LuaValue callScriptResult = options.get<Maybe<LuaValue>>("callScriptResult").value(LuaBoolean(true));
 
+    // sb2: F64 dormant entities are left out unless includeDormant = true
+    bool skipDormant = !options.get<Maybe<bool>>("includeDormant").value(false) && world->hasDormantEntities();
+
     Maybe<Line2F> lineQuery = options.get<Maybe<Line2F>>("line");
     Maybe<PolyF> polyQuery = options.get<Maybe<PolyF>>("poly");
     Maybe<RectF> rectQuery = options.get<Maybe<RectF>>("rect");
@@ -99,6 +102,9 @@ namespace LuaBindings {
         return false;
 
       if (withoutEntityId && entity->entityId() == *withoutEntityId)
+        return false;
+
+      if (skipDormant && world->isEntityDormant(entity->entityId()))
         return false;
 
       if (callScript) {
@@ -559,6 +565,27 @@ namespace LuaBindings {
           if (!environmentAllowed())
             return environmentResult(String("no build permission"));
           return environmentResult(serverWorld->setCelestialFlag(name, value));
+        });
+
+      // sb2: F64 temporary entity dormancy (doc/lua/openstarbound/entitydormancy.md).
+      callbacks.registerCallback("setEntitiesDormant", [serverWorld](List<EntityId> const& entityIds, bool dormant, Json const& options) -> Json {
+          auto result = serverWorld->setEntitiesDormant(entityIds, dormant, WorldServer::parseDormancyOptions(options));
+          JsonArray skipped;
+          for (auto const& pair : result.skipped)
+            skipped.append(JsonArray{pair.first, pair.second});
+          return JsonObject{
+            {"ok", jsonFromList<EntityId>(result.ok)},
+            {"skipped", std::move(skipped)}
+          };
+        });
+      callbacks.registerCallback("isEntityDormant", [serverWorld](EntityId entityId) -> bool {
+          return serverWorld->isEntityDormant(entityId);
+        });
+      callbacks.registerCallback("dormantEntities", [serverWorld](Maybe<String> const& tag) -> List<EntityId> {
+          return serverWorld->dormantEntities(tag);
+        });
+      callbacks.registerCallback("entityDormancy", [serverWorld](EntityId entityId) -> Json {
+          return serverWorld->dormancyInfo(entityId).value();
         });
 
       // sb2: F48 lazy area conversion (doc/lua/openstarbound/worldconversion.md).
