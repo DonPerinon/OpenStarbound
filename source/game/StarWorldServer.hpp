@@ -402,6 +402,9 @@ public:
 
   // Write all active sectors to disk without unloading them
   void sync();
+  // sb2: F66. Syncs the world to disk and starts an asynchronous backup of
+  // its world file (WorldBackup::start).  Throws WorldBackupException.
+  uint64_t sb2StartBackup(String const& tag);
   // Unload all sectors
   void unloadAll(bool force = false);
   // Copy full world to in memory representation

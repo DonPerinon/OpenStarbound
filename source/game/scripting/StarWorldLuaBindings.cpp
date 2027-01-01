@@ -603,6 +603,24 @@ namespace LuaBindings {
           return serverWorld->cancelConversion(id);
         });
 
+      // sb2: F66 world file backup (doc/lua/openstarbound/worldbackup.md).
+      // backupWorld(tag) -> handle | nil, error; backupStatus(handle) ->
+      // "pending" | "done", path | "failed", error.
+      callbacks.registerCallback("backupWorld", [serverWorld, environmentAllowed](String tag) -> LuaTupleReturn<Maybe<uint64_t>, Maybe<String>> {
+          if (!environmentAllowed())
+            return LuaTupleReturn<Maybe<uint64_t>, Maybe<String>>(Maybe<uint64_t>(), String("no build permission"));
+          try {
+            return LuaTupleReturn<Maybe<uint64_t>, Maybe<String>>(serverWorld->sb2StartBackup(tag), Maybe<String>());
+          } catch (std::exception const& e) {
+            Logger::warn("WorldBackup: world.backupWorld('{}') refused: {}", tag, WorldBackup::errorText(e));
+            return LuaTupleReturn<Maybe<uint64_t>, Maybe<String>>(Maybe<uint64_t>(), WorldBackup::errorText(e));
+          }
+        });
+      callbacks.registerCallback("backupStatus", [](uint64_t handle) -> LuaTupleReturn<Maybe<String>, Maybe<String>> {
+          auto status = WorldBackup::statusForLua(handle);
+          return LuaTupleReturn<Maybe<String>, Maybe<String>>(status.first, status.second);
+        });
+
       callbacks.registerCallback("setDungeonGravity", [serverWorld, caller](DungeonId dungeonId, Maybe<float> gravity) {
           if (serverWorld->connectionHasPermission(callerConnection(caller), WorldPermissionType::Build))
             serverWorld->setDungeonGravity(dungeonId, gravity);

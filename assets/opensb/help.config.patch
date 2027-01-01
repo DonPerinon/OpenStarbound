@@ -10,7 +10,8 @@
   },
 
   "adminCommands": {
-    "sb2perf": "Usage /sb2perf [show|on|off|reset|dump]. Starbound 2.0 script update timing per scripted entity: show prints totals per world, top 15 script paths and top 10 entities over the rolling window; dump writes <storage>/sb2_perf/<timestamp>.json and _paths.csv."
+    "sb2perf": "Usage /sb2perf [show|on|off|reset|dump]. Starbound 2.0 script update timing per scripted entity: show prints totals per world, top 15 script paths and top 10 entities over the rolling window; dump writes <storage>/sb2_perf/<timestamp>.json and _paths.csv.",
+    "sb2backup": "Usage /sb2backup list [worldId|here] | save [worldId|here] [tag] | status <handle> | restore <worldId> <file> | delete <file>. Starbound 2.0 world file backups in <storage>/sb2_backups. save syncs a loaded world and copies its file in the background; restore only works while the world is not loaded and keeps the old file as *.pre_restore."
   },
 
   "openSbDebugCommands": {

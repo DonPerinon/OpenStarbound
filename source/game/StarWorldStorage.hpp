@@ -7,6 +7,7 @@
 #include "StarWorldTiles.hpp"
 #include "StarRpcPromise.hpp"
 #include "StarBiomePlacement.hpp"
+#include "StarWorldBackup.hpp"
 
 namespace Star {
 
@@ -326,6 +327,12 @@ private:
   StableHashMap<Sector, SectorMetadata> m_sectorMetadata;
   OrderedHashMap<Sector, float> m_generationQueue;
   BTreeDatabase m_db;
+  // sb2: F66 world backups (commit gate of the world file).
+  WorldBackupStorageLink m_sb2Backup;
+
+public:
+  // sb2: F66. The world file, if this storage is a ".world" file.
+  Maybe<String> sb2StorageFile() const { return m_sb2Backup.file(); }
 };
 
 }

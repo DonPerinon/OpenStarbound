@@ -182,6 +182,7 @@ SET (star_game_HEADERS
     StarWorldParameters.hpp
     StarWorldEnvironment.hpp
     StarWorldConversion.hpp
+    StarWorldBackup.hpp
     StarWorldRenderData.hpp
     StarWorldServer.hpp
     StarWorldServerThread.hpp
@@ -467,6 +468,7 @@ SET (star_game_SOURCES
     StarWorldParameters.cpp
     StarWorldEnvironment.cpp
     StarWorldConversion.cpp
+    StarWorldBackup.cpp
     StarWorldServer.cpp
     StarWorldServerDormancy.cpp
     StarWorldServerThread.cpp

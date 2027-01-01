@@ -3367,6 +3367,14 @@ void WorldServer::sync() {
   m_worldStorage->sync();
 }
 
+uint64_t WorldServer::sb2StartBackup(String const& tag) {
+  auto file = m_worldStorage->sb2StorageFile();
+  if (!file)
+    throw WorldBackupException("this world has no world file (ship, temporary or in-memory world)");
+  sync();
+  return WorldBackup::start(*file, tag);
+}
+
 void WorldServer::unloadAll(bool force) {
   m_worldStorage->unloadAll(force);
 }
