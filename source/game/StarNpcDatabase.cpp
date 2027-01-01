@@ -424,6 +424,21 @@ Json NpcDatabase::buildConfig(String const& typeName, Json const& overrides) con
   }
 }
 
+bool NpcDatabase::hasNpcType(String const& typeName) const {
+  String current = typeName;
+  // Guard against a baseType cycle; buildConfig would recurse forever on one.
+  for (size_t depth = 0; depth < 64; ++depth) {
+    auto config = m_npcTypes.ptr(current);
+    if (!config)
+      return false;
+    auto baseType = config->opt("baseType");
+    if (!baseType || !baseType->isType(Json::Type::String) || baseType->toString().empty())
+      return true;
+    current = baseType->toString();
+  }
+  return false;
+}
+
 Json NpcDatabase::mergeConfigValues(Json const& base, Json const& merger) const {
   if (base.type() == Json::Type::Object && merger.type() == Json::Type::Object) {
     auto map = base.toObject();

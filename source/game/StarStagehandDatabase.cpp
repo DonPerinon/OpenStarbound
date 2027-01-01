@@ -27,6 +27,10 @@ StagehandDatabase::StagehandDatabase() {
   }
 }
 
+bool StagehandDatabase::hasStagehandType(String const& stagehandType) const {
+  return m_stagehandTypes.contains(stagehandType);
+}
+
 StagehandPtr StagehandDatabase::createStagehand(String const& stagehandType, Json const& extraConfig) const {
   auto finalConfig = jsonMerge(m_stagehandTypes.get(stagehandType), extraConfig);
   return make_shared<Stagehand>(finalConfig);

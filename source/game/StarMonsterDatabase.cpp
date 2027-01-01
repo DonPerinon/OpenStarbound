@@ -147,6 +147,10 @@ void MonsterDatabase::cleanup() {
   m_monsterCache.cleanup();
 }
 
+bool MonsterDatabase::hasMonsterType(String const& typeName) const {
+  return m_monsterTypes.contains(typeName);
+}
+
 StringList MonsterDatabase::monsterTypes() const {
   return m_monsterTypes.keys();
 }

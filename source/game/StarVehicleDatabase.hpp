@@ -14,6 +14,8 @@ public:
   VehicleDatabase();
 
   VehiclePtr create(String const& vehicleName, Json const& extraConfig = Json()) const;
+  // sb2: F56. True if the vehicle is defined.
+  bool hasVehicle(String const& vehicleName) const;
 
   ByteArray netStore(VehiclePtr const& vehicle, NetCompatibilityRules rules) const;
   VehiclePtr netLoad(ByteArray const& netStore, NetCompatibilityRules rules) const;

@@ -11,6 +11,9 @@
 #include "StarAssets.hpp"
 #include "StarMaterialDatabase.hpp"
 #include "StarLiquidsDatabase.hpp"
+#include "StarObject.hpp"
+#include "StarMaterialTypes.hpp"
+#include "StarWorldGeometry.hpp"
 
 namespace Star {
 
@@ -487,6 +490,79 @@ ByteArray WorldStorage::writeEntitySector(EntitySectorStore const& store) {
   return compressData(ds.data());
 }
 
+ByteArray WorldStorage::unknownEntitySectorKey(Sector const& sector) {
+  DataStreamBuffer ds(5);
+  ds.write(StoreType::Sb2UnknownEntities);
+  ds.cwrite<uint16_t>(sector[0]);
+  ds.cwrite<uint16_t>(sector[1]);
+  return ds.takeData();
+}
+
+WorldStorage::EntitySectorStore WorldStorage::unknownEntities(Sector const& sector) {
+  if (auto res = m_db.find(unknownEntitySectorKey(sector)))
+    return readEntitySector(*res);
+  return {};
+}
+
+void WorldStorage::addUnknownEntityUniques(Sector const& sector, UniqueIndexStore& uniques) {
+  auto res = m_db.find(unknownEntitySectorKey(sector));
+  if (!res)
+    return;
+  for (auto const& entityStore : readEntitySector(*res)) {
+    if (!entityStore.content.isType(Json::Type::Object))
+      continue;
+    auto uniqueId = entityStore.content.opt("uniqueId");
+    if (!uniqueId || !uniqueId->isType(Json::Type::String) || uniques.contains(uniqueId->toString()))
+      continue;
+    String id = uniqueId->toString();
+    // Keep the entry it had; if there is none, point at the sector so a
+    // lookup by unique id loads the right sector once the type is back. An
+    // entry pointing at another sector belongs to a live entity: leave it.
+    if (auto entry = getUniqueIndexEntry(id)) {
+      if (entry->first == sector)
+        uniques.add(id, *entry);
+    } else {
+      uniques.add(id, {sector, Vec2F(m_tileArray->sectorRegion(sector).center())});
+    }
+  }
+}
+
+Maybe<String> WorldStorage::restoredObjectBlocked(EntityPtr const& entity) const {
+  auto object = as<Object>(entity);
+  if (!object)
+    return {};
+
+  WorldGeometry geometry(m_tileArray->size());
+  Vec2I base = object->tilePosition();
+  HashSet<Vec2I> spaces;
+  RectI bounds = RectI::null();
+  for (auto const& space : object->spaces()) {
+    Vec2I pos = geometry.xwrap(base + space);
+    spaces.add(pos);
+    bounds.combine(base + space);
+  }
+  if (spaces.empty())
+    return {};
+
+  for (auto const& pos : spaces) {
+    if (isRealMaterial(m_tileArray->tile(pos).foreground))
+      return String("block");
+  }
+
+  bounds.setMax(bounds.max() + Vec2I(1, 1));
+  for (auto const& other : m_entityMap->entityQuery(RectF(bounds).padded(1.0f))) {
+    auto otherObject = as<Object>(other);
+    if (!otherObject || otherObject == object)
+      continue;
+    Vec2I otherBase = otherObject->tilePosition();
+    for (auto const& space : otherObject->spaces()) {
+      if (spaces.contains(geometry.xwrap(otherBase + space)))
+        return String(strf("object '{}'", otherObject->name()));
+    }
+  }
+  return {};
+}
+
 ByteArray WorldStorage::tileSectorKey(Sector const& sector) {
   DataStreamBuffer ds(5);
   ds.write(StoreType::TileSector);
@@ -700,13 +776,52 @@ void WorldStorage::loadSectorToLevel(Sector const& sector, SectorLoadLevel targe
 
     } else if (currentLoad == SectorLoadLevel::Entities) {
       List<EntityPtr> addedEntities;
+
+      // sb2: F56. Entities of an unknown type are kept raw in the sector's
+      // unknown store instead of being dropped; earlier kept entries whose
+      // type is known again are restored (see WorldStorage::unknownEntities).
+      EntitySectorStore sectorStore;
+      EntitySectorStore keptUnknown;
+      StringMap<size_t> unknownCounts;
+      StringMap<size_t> blockedCounts;
+      size_t movedToUnknown = 0;
+      size_t restored = 0;
+      bool hadUnknownStore = false;
+
       if (auto res = m_db.find(entitySectorKey(sector))) {
-        EntitySectorStore sectorStore = readEntitySector(*res);
-        for (auto const& entityStore : sectorStore) {
+        for (auto const& entityStore : readEntitySector(*res)) {
+          if (auto unknownType = entityFactory->unknownEntityType(entityStore)) {
+            ++unknownCounts[*unknownType];
+            ++movedToUnknown;
+            keptUnknown.append(entityStore);
+            continue;
+          }
+          sectorStore.append(entityStore);
           try {
             addedEntities.append(entityFactory->loadVersionedEntity(entityStore));
           } catch (std::exception const& e) {
             Logger::warn("Failed to deserialize entity '{}'. {}", entityStore.toJson(), outputException(e, true));
+          }
+        }
+      }
+
+      List<pair<VersionedJson, EntityPtr>> restoreCandidates;
+      if (auto res = m_db.find(unknownEntitySectorKey(sector))) {
+        hadUnknownStore = true;
+        for (auto const& entityStore : readEntitySector(*res)) {
+          if (auto unknownType = entityFactory->unknownEntityType(entityStore)) {
+            ++unknownCounts[*unknownType];
+            keptUnknown.append(entityStore);
+            continue;
+          }
+          try {
+            restoreCandidates.append({entityStore, entityFactory->loadVersionedEntity(entityStore)});
+          } catch (std::exception const& e) {
+            // Its type is known again but it does not load: keep it raw
+            // rather than lose it, and say so on every load.
+            Logger::error("[sb2] F56: sector {}: kept entity could not be restored, still kept in the world file. {}",
+                sector, outputException(e, false));
+            keptUnknown.append(entityStore);
           }
         }
       }
@@ -718,6 +833,45 @@ void WorldStorage::loadSectorToLevel(Sector const& sector, SectorLoadLevel targe
         if (auto uniqueId = entity->uniqueId())
           readUniques.add(*uniqueId, {sector, entity->position()});
       }
+
+      // Restored after the normal entities, so a restored object is checked
+      // against everything already in place (including earlier restores).
+      for (auto const& candidate : restoreCandidates) {
+        auto const& entity = candidate.second;
+        if (auto blocker = restoredObjectBlocked(entity)) {
+          ++blockedCounts[strf("object '{}' ({})", as<Object>(entity)->name(), *blocker)];
+          keptUnknown.append(candidate.first);
+          continue;
+        }
+        m_generatorFacade->initEntity(this, m_entityMap->reserveEntityId(), entity);
+        m_entityMap->addEntity(entity);
+        if (auto uniqueId = entity->uniqueId())
+          readUniques.add(*uniqueId, {sector, entity->position()});
+        sectorStore.append(candidate.first);
+        ++restored;
+      }
+
+      for (auto const& p : unknownCounts)
+        Logger::warn("[sb2] F56: sector {} keeps {} stored entit{} of unknown {} (mod removed?); raw data stays in the world file and is restored when the type is known again",
+            sector, p.second, p.second == 1 ? "y" : "ies", p.first);
+      for (auto const& p : blockedCounts)
+        Logger::warn("[sb2] F56: sector {}: restore of {} x {} postponed, its tile space is occupied; kept in the world file, retried on the next load of the sector",
+            sector, p.second, p.first);
+      if (restored > 0)
+        Logger::info("[sb2] F56: sector {} restored {} previously unknown entit{}", sector, restored, restored == 1 ? "y" : "ies");
+
+      // Both records change in the same transaction, so a commit never sees
+      // an entity in both stores or in neither.
+      if (movedToUnknown > 0 || restored > 0)
+        m_db.insert(entitySectorKey(sector), writeEntitySector(sectorStore));
+      if (movedToUnknown > 0 || restored > 0 || (hadUnknownStore && keptUnknown.empty())) {
+        if (keptUnknown.empty())
+          m_db.remove(unknownEntitySectorKey(sector));
+        else
+          m_db.insert(unknownEntitySectorKey(sector), writeEntitySector(keptUnknown));
+      }
+
+      addUnknownEntityUniques(sector, readUniques);
 
       // Update the stored unique ids on load, in case a desync has happened
       // and there are stale entries in the index.
@@ -789,10 +943,12 @@ bool WorldStorage::unloadSectorToLevel(Sector const& sector, SectorLoadLevel tar
         sectorStore.append(entityFactory->storeVersionedEntity(entity));
       }
       m_db.insert(entitySectorKey(sector), writeEntitySector(sectorStore));
-      if (metadata.loadLevel < SectorLoadLevel::Entities)
+      if (metadata.loadLevel < SectorLoadLevel::Entities) {
         mergeSectorUniques(sector, storedUniques);
-      else
+      } else {
+        addUnknownEntityUniques(sector, storedUniques);
         updateSectorUniques(sector, storedUniques);
+      }
 
       if (metadata.loadLevel == SectorLoadLevel::Entities) {
         metadata.loadLevel = SectorLoadLevel::Tiles;
@@ -842,6 +998,7 @@ void WorldStorage::syncSector(Sector const& sector) {
       }
     }
     m_db.insert(entitySectorKey(sector), writeEntitySector(sectorStore));
+    addUnknownEntityUniques(sector, storedUniques);
     updateSectorUniques(sector, storedUniques);
   }
 

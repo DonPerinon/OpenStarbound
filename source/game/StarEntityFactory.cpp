@@ -13,6 +13,10 @@
 #include "StarRoot.hpp"
 #include "StarStagehand.hpp"
 #include "StarVehicleDatabase.hpp"
+#include "StarMonsterDatabase.hpp"
+#include "StarNpcDatabase.hpp"
+#include "StarStagehandDatabase.hpp"
+#include "StarSpeciesDatabase.hpp"
 
 namespace Star {
 
@@ -164,6 +168,81 @@ EntityPtr EntityFactory::loadVersionedEntity(VersionedJson const& versionedJson)
   EntityType type = EntityStorageIdentifiers.getLeft(versionedJson.identifier);
   auto store = loadVersionedJson(versionedJson, type);
   return diskLoadEntity(type, store);
+}
+
+Maybe<String> EntityFactory::unknownEntityType(VersionedJson const& versionedJson) const {
+  RecursiveMutexLocker locker(m_mutex);
+
+  auto type = EntityStorageIdentifiers.maybeLeft(versionedJson.identifier);
+  if (!type)
+    return {};
+
+  try {
+    Json store = loadVersionedJson(versionedJson, *type);
+    if (!store.isType(Json::Type::Object))
+      return {};
+
+    auto stringField = [](Json const& json, String const& key) -> Maybe<String> {
+      if (!json.isType(Json::Type::Object))
+        return {};
+      auto value = json.opt(key);
+      if (value && value->isType(Json::Type::String))
+        return value->toString();
+      return {};
+    };
+
+    if (*type == EntityType::Object) {
+      auto name = stringField(store, "name");
+      if (!name)
+        return {};
+      if (*name == "perfectlygenericitem") {
+        // Placeholder made by ObjectDatabase::diskLoadObject for an object it
+        // could not create. Judge it by the object it stands for.
+        auto parameters = store.opt("parameters");
+        if (parameters && parameters->isType(Json::Type::Object)) {
+          if (auto inner = parameters->opt("genericItemStorage")) {
+            if (auto innerName = stringField(*inner, "name"))
+              name = innerName;
+          }
+        }
+      }
+      if (!m_objectDatabase->isObject(*name))
+        return String(strf("object '{}'", *name));
+
+    } else if (*type == EntityType::Npc) {
+      auto variant = store.opt("npcVariant").value();
+      if (auto species = stringField(variant, "species")) {
+        if (!Root::singleton().speciesDatabase()->hasSpecies(*species))
+          return String(strf("npc species '{}'", *species));
+      }
+      if (auto typeName = stringField(variant, "typeName")) {
+        if (!m_npcDatabase->hasNpcType(*typeName))
+          return String(strf("npc type '{}'", *typeName));
+      }
+
+    } else if (*type == EntityType::Monster) {
+      if (auto typeName = stringField(store.opt("monsterVariant").value(), "type")) {
+        if (!m_monsterDatabase->hasMonsterType(*typeName))
+          return String(strf("monster type '{}'", *typeName));
+      }
+
+    } else if (*type == EntityType::Vehicle) {
+      if (auto name = stringField(store, "name")) {
+        if (!m_vehicleDatabase->hasVehicle(*name))
+          return String(strf("vehicle '{}'", *name));
+      }
+
+    } else if (*type == EntityType::Stagehand) {
+      if (auto typeName = stringField(store, "type")) {
+        if (!Root::singleton().stagehandDatabase()->hasStagehandType(*typeName))
+          return String(strf("stagehand type '{}'", *typeName));
+      }
+    }
+  } catch (std::exception const&) {
+    // Not an unknown type, just broken data: the normal load path reports it.
+  }
+
+  return {};
 }
 
 VersionedJson EntityFactory::storeVersionedEntity(EntityPtr const& entityPtr) const {

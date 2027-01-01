@@ -33,6 +33,16 @@ public:
   // uses sripts in the VersionedingDatabase to bring the version of the store
   // forward to match the current version.
   EntityPtr loadVersionedEntity(VersionedJson const& versionedJson) const;
+
+  // sb2: F56. If the stored entity's defining type is not known to the
+  // current assets (the mod that added it was removed), returns a short label
+  // of the missing type, e.g. "object 'sb2_market'"; otherwise nothing.
+  // Checked: object name (also inside a perfectlygenericitem placeholder),
+  // npc species and npc type (with its baseType chain), monster type, vehicle
+  // name, stagehand type. Data that is broken in any other way (bad identifier,
+  // missing fields, failed versioning) returns nothing, so it keeps failing in
+  // the normal load path exactly as before. Stable API (internal to engine).
+  Maybe<String> unknownEntityType(VersionedJson const& versionedJson) const;
   VersionedJson storeVersionedEntity(EntityPtr const& entityPtr) const;
 
 private:

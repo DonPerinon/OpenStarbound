@@ -180,13 +180,36 @@ public:
   bool floatingDungeonWorld() const;
   void setFloatingDungeonWorld(bool floatingDungeonWorld);
 
+  // sb2: F56. Stored entities whose type the current assets do not know (the
+  // mod that added them was removed) are not loaded, simulated or networked.
+  // Their raw stored JSON is moved, unchanged, from the sector's entity store
+  // into a per-sector "unknown entities" store in the same world file and
+  // stays there through any number of saves. On every later entity load of
+  // the sector each entry is checked again: once its type is known it is
+  // loaded normally and moved back into the entity store. A restored object
+  // whose tile space is now taken (by another object or a real block) stays
+  // in the unknown store and is retried on the next load, so two objects
+  // never overlap. Returns the raw entries kept for the sector (stable API,
+  // used by tests and diagnostics).
+  typedef List<VersionedJson> EntitySectorStore;
+  EntitySectorStore unknownEntities(Sector const& sector);
+
+  // Raw sector record helpers, public for tests (the format is unchanged).
+  static ByteArray entitySectorKey(Sector const& sector);
+  static ByteArray unknownEntitySectorKey(Sector const& sector);
+  static EntitySectorStore readEntitySector(ByteArray const& data);
+  static ByteArray writeEntitySector(EntitySectorStore const& store);
+
 private:
   enum class StoreType : uint8_t {
     Metadata = 0,
     TileSector = 1,
     EntitySector = 2,
     UniqueIndex = 3,
-    SectorUniques = 4
+    SectorUniques = 4,
+    // sb2: F56. Same record format as EntitySector. Engines that do not know
+    // this key type never read it, so the data stays in the file untouched.
+    Sb2UnknownEntities = 0xB2
   };
 
   typedef pair<Sector, Vec2F> SectorAndPosition;
@@ -196,7 +219,6 @@ private:
     VersionedJson userMetadata;
   };
 
-  typedef List<VersionedJson> EntitySectorStore;
   // Map of uuid to entity's position and sector they were stored in.
   typedef HashMap<String, SectorAndPosition> UniqueIndexStore;
   // Set of unique ids that are stored in a given sector
@@ -224,10 +246,6 @@ private:
   static ByteArray metadataKey();
   static WorldMetadataStore readWorldMetadata(ByteArray const& data);
   static ByteArray writeWorldMetadata(WorldMetadataStore const& metadata);
-
-  static ByteArray entitySectorKey(Sector const& sector);
-  static EntitySectorStore readEntitySector(ByteArray const& data);
-  static ByteArray writeEntitySector(EntitySectorStore const& store);
 
   static ByteArray tileSectorKey(Sector const& sector);
   static TileSectorStore readTileSector(ByteArray const& data);
@@ -281,6 +299,14 @@ private:
   void updateSectorUniques(Sector const& sector, UniqueIndexStore const& sectorUniques);
   // Merge the stored sector uniques for this sector with the given set
   void mergeSectorUniques(Sector const& sector, UniqueIndexStore const& sectorUniques);
+
+  // sb2: F56. Adds the unique ids of the sector's kept unknown entities to
+  // the given set, so replacing the sector's uniques does not drop their index
+  // entries (a reinstalled mod's quest object is still found by unique id).
+  void addUnknownEntityUniques(Sector const& sector, UniqueIndexStore& uniques);
+  // sb2: F56. If a restored object would overlap another object or a real
+  // block, returns a short description of what occupies the space.
+  Maybe<String> restoredObjectBlocked(EntityPtr const& entity) const;
 
   Maybe<SectorAndPosition> getUniqueIndexEntry(String const& uniqueId);
   void setUniqueIndexEntry(String const& uniqueId, SectorAndPosition const& sectorAndPosition);

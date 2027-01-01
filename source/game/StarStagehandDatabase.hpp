@@ -15,6 +15,8 @@ public:
   StagehandDatabase();
 
   StagehandPtr createStagehand(String const& stagehandType, Json const& extraConfig = Json()) const;
+  // sb2: F56. True if the stagehand type is defined.
+  bool hasStagehandType(String const& stagehandType) const;
 
 private:
   StringMap<Json> m_stagehandTypes;

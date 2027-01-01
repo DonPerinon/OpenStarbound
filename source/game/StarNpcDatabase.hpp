@@ -77,6 +77,9 @@ public:
 
   Json buildConfig(String const& typeName, Json const& overrides = Json()) const;
 
+  // sb2: F56. True if the npc type and its whole baseType chain are defined.
+  bool hasNpcType(String const& typeName) const;
+
 private:
   // Recursively merges maps and lets any non-null merger (including lists)
   // override any base value

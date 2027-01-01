@@ -94,6 +94,8 @@ public:
   void cleanup();
 
   StringList monsterTypes() const;
+  // sb2: F56. True if the monster type is defined.
+  bool hasMonsterType(String const& typeName) const;
 
   MonsterVariant randomMonster(String const& typeName, Json const& uniqueParameters = JsonObject()) const;
   MonsterVariant monsterVariant(String const& typeName, uint64_t seed, Json const& uniqueParameters = JsonObject()) const;

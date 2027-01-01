@@ -28,6 +28,10 @@ VehicleDatabase::VehicleDatabase() : m_rebuilder(make_shared<Rebuilder>("vehicle
   }
 }
 
+bool VehicleDatabase::hasVehicle(String const& vehicleName) const {
+  return m_vehicles.contains(vehicleName);
+}
+
 VehiclePtr VehicleDatabase::create(String const& vehicleName, Json const& extraConfig) const {
   auto configPair = m_vehicles.ptr(vehicleName);
   if (!configPair)

@@ -107,6 +107,8 @@ public:
   SpeciesDatabase();
 
   SpeciesDefinitionPtr species(String const& kind) const;
+  // sb2: F56. True if the species is defined (case insensitive, like species()).
+  bool hasSpecies(String const& kind) const;
   StringMap<SpeciesDefinitionPtr> allSpecies() const;
 
   Json humanoidConfig(HumanoidIdentity identity, JsonObject parameters = JsonObject(), Json config = Json()) const;
